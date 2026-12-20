@@ -1,5 +1,7 @@
 # Working on Agent Platform
 
+Use the [working standards](docs/README.md#working-standards) to guide collaboration, discussions, research and decision-making. For coding agent instructions and review criteria, see [AGENTS.md](AGENTS.md).
+
 ## Take one question at a time
 
 1. Pick a **Ready** issue from the [board](docs/board.md). Read its goal and completion criteria. Move it to **In discussion** when work starts.

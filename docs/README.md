@@ -9,6 +9,15 @@
 | Trace a major decision | [Decision index](decisions/README.md) |
 | Review a change | [Contribution guide](../CONTRIBUTING.md) |
 
+## Working standards
+
+- [Collaboration](standards/collaboration.md) covers scope, independent judgment and session handoffs.
+- [Discussion](standards/discussion.md) covers agendas, alternatives and open questions.
+- [Research](standards/research.md) covers sources, reproducible comparisons and uncertainty.
+- [Decision-making](standards/decision-making.md) covers authority, acceptance and revision.
+
+See [AGENTS.md](../AGENTS.md) for coding and review rules and [CONTRIBUTING.md](../CONTRIBUTING.md) for the repository workflow.
+
 ## Where new documents belong
 
 Follow the target path in the issue. Create a section when its first document is ready and link it here.
