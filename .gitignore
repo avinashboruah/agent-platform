@@ -1,0 +1,34 @@
+# Local Python environments and build outputs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.secrets/
+credentials*.json
+token.json
+*.pem
+*.key
+playwright/.auth/
+
+# Personal state, traces and local tooling
+.local/
+*.sqlite*
+*.db
+*.db-*
+*.log
+.DS_Store
+.idea/
+.vscode/

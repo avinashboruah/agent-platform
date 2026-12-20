@@ -1,0 +1,28 @@
+# Documentation index
+
+| Need | Start here |
+| --- | --- |
+| Pick the next issue | [Planning board](board.md) |
+| Discuss who the platform serves | [Vision issue](https://github.com/avinashboruah/agent-platform/issues/1) |
+| See proposed assistant behavior | [Life Agent blueprint](../agents/life-agent/README.md) |
+| Prepare a proposal or research note | [Document template](templates/document.md) |
+| Trace a major decision | [Decision index](decisions/README.md) |
+| Review a change | [Contribution guide](../CONTRIBUTING.md) |
+
+## Where new documents belong
+
+Follow the target path in the issue. Create a section when its first document is ready and link it here.
+
+| Proposed location | Subject |
+| --- | --- |
+| `docs/01-foundation/` | Vision, purpose, principles, scope and roadmap |
+| `docs/02-architecture/` | Packages, plugin lifecycle, contracts and compatibility |
+| `docs/03-research/` | Harness, framework and provider comparisons, prototype results |
+| `docs/04-runtime/` | Skills, tools, context, execution and recovery |
+| `docs/05-memory/` | Data ownership, sharing, retention and migration |
+| `docs/06-orchestration/` | Routing, delegation, events and failure isolation |
+| `docs/07-security/` | Permissions, privacy, sandboxing and budgets |
+| `docs/08-engineering/` | Development, testing, observability and distribution |
+| `agents/life-agent/docs/` | Agent-specific requirements and acceptance scenarios |
+
+Use Draft, In review, Accepted or Superseded for general documents. Date important changes and link the issue and supporting decision. The Life Agent blueprint is a proposal. Specific framework choices and product positioning remain open.
