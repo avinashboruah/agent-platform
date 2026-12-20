@@ -3,7 +3,7 @@
 | Need | Start here |
 | --- | --- |
 | Pick the next issue | [Planning board](board.md) |
-| Discuss who the platform serves | [Vision issue](https://github.com/avinashboruah/agent-platform/issues/1) |
+| Understand who the platform serves | [Project vision](01-foundation/vision.md) |
 | See proposed assistant behavior | [Life Agent blueprint](../agents/life-agent/README.md) |
 | Prepare a proposal or research note | [Document template](templates/document.md) |
 | Trace a major decision | [Decision index](decisions/README.md) |
@@ -34,4 +34,4 @@ Follow the target path in the issue. Create a section when its first document is
 | `docs/08-engineering/` | Development, testing, observability and distribution |
 | `agents/life-agent/docs/` | Agent-specific requirements and acceptance scenarios |
 
-Use Draft, In review, Accepted or Superseded for general documents. Date important changes and link the issue and supporting decision. The Life Agent blueprint is a proposal. Specific framework choices and product positioning remain open.
+Use Draft, In review, Accepted or Superseded for general documents. Date important changes and link the issue and supporting decision. The Life Agent blueprint is a proposal. Specific framework choices remain open.

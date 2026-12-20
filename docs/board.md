@@ -6,7 +6,7 @@
 
 | Backlog | Ready | In discussion | Researching | Decision pending | In progress | Review | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Remaining open issues](#issue-register) | [#1](https://github.com/avinashboruah/agent-platform/issues/1) Vision | — | — | — | — | — | [Closed issues](https://github.com/avinashboruah/agent-platform/issues/?q=is%3Aissue+is%3Aclosed) |
+| [Remaining open issues](#issue-register) | — | — | — | — | — | [#1](https://github.com/avinashboruah/agent-platform/issues/1) [Vision](01-foundation/vision.md) | [Closed issues](https://github.com/avinashboruah/agent-platform/issues/?q=is%3Aissue+is%3Aclosed) |
 
 Move issue links between columns as work changes. Open issues outside the active columns are in the backlog. GitHub tracks closed work. This board is maintained in Markdown.
 
