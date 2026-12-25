@@ -1,10 +1,10 @@
 # Agent Platform implementation plan
 
-**25 December 2026 · Architecture 1.0.0 · Phase 1B request contracts implemented**
+**25 December 2026 · Architecture 1.0.0 · Phases 1A–1D implemented and tested**
 
 **First goal** — In a terminal, ask Life Agent to save “Start the job application”. Approve it, close the program and come back. The task should appear once. Repeating the request should show the original result. Declining a different task should leave the list unchanged.
 
-**Next up is [1C](#1c-give-the-host-one-safe-way-to-write).** Follow the [setup guide](development.md) to reproduce Phase 1B. Finish one small change, run its checks and record the result before taking the next. Checkboxes track platform work. The existing skill has its own tests.
+**Next up is [Step 2](#step-2-plan-a-realistic-day).** Follow the [setup guide](development.md) to reproduce the local task demo. Finish one small change, run its checks and record the result before taking the next. Checkboxes track platform work. The existing skill has its own tests.
 
 [Architecture](../02-architecture/system-architecture.md) · [MVP and demo](../01-foundation/mvp.md) · [Accepted decisions](../decisions/README.md) · [Issue board](../board.md) · [Prototype #83](https://github.com/avinashboruah/agent-platform/issues/83)
 
@@ -102,11 +102,11 @@ Use the [package layout](../02-architecture/system-architecture.md#proposed-repo
 
 ### 1C. Give the host one safe way to write
 
-- [ ] Start `host/storage/` with SQLAlchemy Core, Alembic migrations and SQLite WAL in **`host.db`** (keep separate files for `checkpoints.db`, `scheduler.db` and `mem0_history.db` + `qdrant/` so Alembic never touches library-owned tables). Enable foreign keys per connection, bound lock waits and keep write transactions short. Test creating a fresh database and restoring a backup.
-- [ ] Persist tasks, request keys, operations, approvals and receipts. Scope every lookup by authenticated owner. Bind each request key to the original intent. Give each proposed effect its own operation ID.
-- [ ] In `host/permissions/` and `host/approvals/`, bind approval to the exact action, revision, destination, authorized actor and expiry. Keep an immutable snapshot. Changed arguments require another decision.
-- [ ] In `host/tools/`, add native task creation and listing. Claim an approved action once, recheck cancellation and authorization, then commit the local task and receipt together. Read back the saved result before reporting success.
-- [ ] In `host/operations/`, recover by operation ID. If an external write later has an uncertain outcome, look it up before retrying. Keep it visibly unresolved if there is no proof.
+- [x] Start `host/storage/` with SQLAlchemy Core, Alembic migrations and SQLite WAL in **`host.db`** (keep separate files for `checkpoints.db`, `scheduler.db` and `mem0_history.db` + `qdrant/` so Alembic never touches library-owned tables). Enable foreign keys per connection, bound lock waits and keep write transactions short. Test creating a fresh database and restoring a backup.
+- [x] Persist tasks, request keys, operations, approvals and receipts. Scope every lookup by authenticated owner. Bind each request key to the original intent. Give each proposed effect its own operation ID.
+- [x] In `host/permissions/` and `host/approvals/`, bind approval to the exact action, revision, destination, authorized actor and expiry. Keep an immutable snapshot. Changed arguments require another decision.
+- [x] In `host/tools/`, add native task creation and listing. Claim an approved action once, recheck cancellation and authorization, then commit the local task and receipt together. Read back the saved result before reporting success.
+- [x] In `host/operations/`, recover by operation ID. If an external write later has an uncertain outcome, look it up before retrying. Keep it visibly unresolved if there is no proof.
 
 | Exercise | Expected evidence |
 | --- | --- |
@@ -120,12 +120,12 @@ Use the [package layout](../02-architecture/system-architecture.md#proposed-repo
 
 ### 1D. Connect Life Agent and LangGraph
 
-- [ ] Build `agents/life_agent/agent.py` and `harness.py` inside `agent_platform/`. Inject the model, tools, memory and host interfaces. Add a deterministic scripted model in `adapters/models/`.
-- [ ] Run a small graph. Interpret the request, propose, pause for review, ask the host to execute and return a verified result. Use a fake memory provider. No external model is needed.
-- [ ] Persist scoped checkpoint references in `host/checkpoints/` using a dedicated **`checkpoints.db`** file (never inside Alembic-managed `host.db`). Revalidate identity, access and the current operation on resume. A resumed node must check for an existing receipt before requesting execution.
-- [ ] Add the terminal demo from the top of this plan. Close and reopen the process between approval and result display. Repeat the same request. Run the matrix in 1C through the CLI.
+- [x] Build `agents/life_agent/agent.py` and `harness.py` inside `agent_platform/`. Inject the model, tools, memory and host interfaces. Add a deterministic scripted model in `adapters/models/`.
+- [x] Run a small graph. Interpret the request, propose, pause for review, ask the host to execute and return a verified result. Use a fake memory provider. No external model is needed.
+- [x] Persist scoped checkpoint references in `host/checkpoints/` using a dedicated **`checkpoints.db`** file (never inside Alembic-managed `host.db`). Revalidate identity, access and the current operation on resume. A resumed node must check for an existing receipt before requesting execution.
+- [x] Add the terminal demo from the top of this plan. Close and reopen the process between approval and result display. Repeat the same request. Run the matrix in 1C through the CLI.
 
-**Step 1 is complete when** the demo works from a clean checkout and the restart, denial and replay tests pass. Record the exact CLI commands, test output and limitations. Leave UI, voice, the real skill, Mem0 and background delivery for later steps.
+**Step 1 is complete.** A clean local run, approval, restart, replay and task listing were verified. The recorded run saved one task and replay returned the same receipt without creating another. The 44-test suite covers denial, permissions, storage backup, restart recovery and graph replay. UI, voice, Life Management, Mem0 and scheduled delivery remain for later steps.
 
 ## Step 2. Plan a realistic day
 
@@ -245,13 +245,13 @@ Sources include the [vision](../01-foundation/vision.md), [architecture](../02-a
 
 | Verified | ID | Decision and source | Step | Issues | Tests | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| ☐ | DEC-01 | One uv project, locked dependencies and optional extras (setup) | 1A | #75 | P1 | — |
+| ☑ | DEC-01 | One uv project, locked dependencies and optional extras (setup) | 1A | #75 | P1 | Local clean sync; 44 tests; PR review |
 | ☐ | DEC-02 | pytest, Ruff, Pyright, pre-commit and CI security checks (setup, ADR-003) | 1A onward | #74, #76, #81 | P1, G2 | — |
-| ☐ | DEC-03 | Modular Python application, host interfaces and standalone Life Agent (architecture) | 1A–1D, 4 | #8, #11, #13 | P1, A1, A4 | — |
-| ☐ | DEC-04 | Pydantic v2 contracts and trusted host identity (ADR-003) | 1B | #12, #55 | A2 | — |
-| ☐ | DEC-05 | SQLite WAL, SQLAlchemy Core, Alembic and separate library stores (architecture, ADR-003) | 1C, 3, 6A | #23, #44 | G3 | — |
-| ☐ | DEC-06 | Permissions, immutable approvals, one executor and verified receipts (ADR-001) | 1C–1D | #51, #53–55 | A2, G4 | — |
-| ☐ | DEC-07 | LangGraph behind a replaceable harness with durable checkpoints (ADR-001) | 1D | #17, #18, #34 | A4, G4 | — |
+| ☑ | DEC-03 | Modular Python application, host interfaces and standalone Life Agent (architecture) | 1A–1D | #8, #11, #13 | P1, A5, A6 | Local CLI and contract tests; PR review |
+| ☑ | DEC-04 | Pydantic v2 contracts and trusted host identity (ADR-003) | 1B | #12, #55 | A2, A6 | 44 tests; PR review |
+| ☑ | DEC-05 | SQLite WAL, SQLAlchemy Core, Alembic and separate library stores (architecture, ADR-003) | 1C, 3, 6A | #23, #44 | G3 | Backup and restart tests; PR review |
+| ☑ | DEC-06 | Permissions, immutable approvals, one executor and verified receipts (ADR-001) | 1C–1D | #51, #53–55 | A2, G4 | Permission and replay tests; PR review |
+| ☑ | DEC-07 | LangGraph behind a replaceable harness with durable checkpoints (ADR-001) | 1D | #17, #18, #34 | A5, G4 | 44 tests; local restart and replay demo |
 | ☐ | DEC-08 | Native tasks, calendar and reminders remain usable independently (MVP) | 1–3 | #66, #67, #69 | A1, A3, E1 | — |
 | ☐ | DEC-09 | Optional portable Life Management package, validated installation and guidance-only loading (architecture) | 2, 4, 7 | #28, #58, #65 | B6, G1, H2 | — |
 | ☐ | DEC-10 | Personal supervision, adaptive planning, habits, goals and reviews (vision, MVP) | 2–3, 7 | #31, #63, #68, #72 | B1–B5, E2 | — |
@@ -283,6 +283,8 @@ Use synthetic users, a fixed clock and the [first demo](../01-foundation/mvp.md#
 | A2 | Run the 1C matrix. Also supply a forged identity and malformed tool arguments. | Invalid inputs fail before dispatch. Approval is single-use and tied to the reviewed revision. Denial leaves no task change. |
 | A3 | Ask what is next, create a block, then move it. Disconnect calendar access and repeat. | Read-back confirms the new time. The task deadline and unrelated reminder stay fixed. With no access the agent reports unknown availability. |
 | A4 | Pause at approval, restart, approve once and replay from the web app. Reconnect to activity history. | The same operation resumes with current permissions. One effect is visible. Reconnecting only reads events. |
+| A5 | In a temporary local data directory, run a task, approve it, list tasks and replay the same request after a process restart. | One task and one verified receipt. Replay returns the existing result. |
+| A6 | Pass the same preview to the CLI context and hosted request test double. Try forged user, tenant, account and privacy fields. | Proposals match across contexts. Client supplied identity and permissions are rejected. |
 
 ### B — Planning and supervision
 
@@ -371,8 +373,6 @@ Keep evidence short. For each scenario record the revision, environment, inputs,
 
 ## Starting evidence
 
-On 25 December 2026 a clean copy of the Phase 1A files synced offline from cached packages using uv 0.12.10 and Python 3.14.4. Ruff formatting, lint, Pyright, all three smoke tests and CLI help and version passed. The [setup guide](development.md) gives the commands. The Phase 1A CLI had no runtime dependencies.
-
-Phase 1B adds Pydantic v2. The local suite passed 30 tests, including checks for blocked execution, oversized serialized proposals, invalid identifiers and blank receipt evidence. The CLI has no executor. Persistent replay checks remain in Step 1C.
+On 25 December 2026, uv 0.12.10 and Python 3.14.4 synced a clean copy from cached packages. Ruff formatting and lint, Pyright and all 44 tests passed. The [setup guide](development.md) gives commands for the CLI. A synthetic run created one task after approval, restarted the CLI and replayed the same request. It returned the existing receipt and left the task count at one. This does not validate web hosting, LiveKit, external providers, production key management or multi-user authentication.
 
 The separate Life Management reference suite passed 30 contract tests. Its synthetic examples verified the moved block at version 2 and one reminder after session closure with no repeat. The platform still needs its own integration tests.

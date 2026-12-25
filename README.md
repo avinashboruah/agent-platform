@@ -2,7 +2,7 @@
 
 Design for multiple agents. Start with one useful Life Agent that can run independently or plug into a host.
 
-**Phase 1B.** The [standalone CLI](docs/08-engineering/development.md#preview-a-request) validates requests and previews task creation. Task storage and agent execution are planned. Build for personal use first, then grow into a product anyone can use. We selected [LangGraph and native speech-to-speech](docs/decisions/ADR-001-runtime-and-speech.md). We selected [Mem0 for approved long-term context](docs/decisions/ADR-002-mem0.md). Licensing and model provider choices remain open. There is no production release yet.
+**Phase 1D.** The [standalone CLI](docs/08-engineering/development.md#run-a-local-task) runs a LangGraph workflow, stores local tasks and resumes an approved action after restart. The [implementation plan](docs/08-engineering/implementation-plan.md) moves next to Life Management skill integration. Build for personal use first, then grow into a product anyone can use. The runtime, memory and infrastructure choices are recorded in the [decision log](docs/decisions/README.md). There is no production release yet.
 
 ## Start here
 

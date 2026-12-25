@@ -6,11 +6,11 @@
 
 | Backlog | Ready | In discussion | Researching | Decision pending | In progress | Review | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Remaining open issues](#issue-register) | [#3](https://github.com/avinashboruah/agent-platform/issues/3) | — | — | — | [#36](https://github.com/avinashboruah/agent-platform/issues/36) | — | [Closed issues](https://github.com/avinashboruah/agent-platform/issues/?q=is%3Aissue+is%3Aclosed) |
+| [Remaining open issues](#issue-register) | [#28](https://github.com/avinashboruah/agent-platform/issues/28) · [#3](https://github.com/avinashboruah/agent-platform/issues/3) | — | — | — | [#36](https://github.com/avinashboruah/agent-platform/issues/36) | — | [Closed issues](https://github.com/avinashboruah/agent-platform/issues/?q=is%3Aissue+is%3Aclosed) |
 
 Move issue links between columns as work changes. Open issues outside the active columns are in the backlog. GitHub tracks closed work. This board is maintained in Markdown.
 
-The [vision](01-foundation/vision.md) is accepted and [architecture v1.0](02-architecture/system-architecture.md) is **frozen** (future major changes require an ADR). The [purpose](01-foundation/purpose.md) and [MVP](01-foundation/mvp.md) define the first demo. The [runtime](decisions/ADR-001-runtime-and-speech.md), [memory](decisions/ADR-002-mem0.md) and [infrastructure](decisions/ADR-003-infrastructure.md) decisions still need prototype evidence. Start with synthetic data.
+The [vision](01-foundation/vision.md) is accepted and [architecture v1.0](02-architecture/system-architecture.md) is **frozen** (future major changes require an ADR). The [purpose](01-foundation/purpose.md) and [MVP](01-foundation/mvp.md) define the first demo. Phase 1A–1D now has a local CLI, approval, task storage and replay demo. Next work is portable Life Management integration in [#28](https://github.com/avinashboruah/agent-platform/issues/28). Memory, voice, scheduling and hosted UI still need implementation evidence. Start with synthetic data.
 
 ## First prototype sequence
 

@@ -1,6 +1,6 @@
-# Run the Phase 1B CLI
+# Run the local Life Agent demo
 
-This guide covers [issue #75](https://github.com/avinashboruah/agent-platform/issues/75). The CLI supports help, version and request previews. It does not store tasks or contact a provider.
+This guide covers [issue #75](https://github.com/avinashboruah/agent-platform/issues/75). The CLI supports stateless previews and a persistent local task flow. The demo uses a scripted model, local SQLite and explicit approval. It needs no provider credentials.
 
 ## Clean checkout
 
@@ -36,6 +36,24 @@ uv run --locked python -m agent_platform request --text "Start the job applicati
 ```
 
 The default mode is `preview`. Expect exit code 0, one proposal and no receipts. A completed preview leaves storage untouched. Add `--mode execute` to exercise the blocked path. It returns exit code 1, a failed result and a blocked receipt. Invalid request fields produce an error with a request ID. Reusing a key with changed content will require the Phase 1C ledger.
+
+## Run and approve a local task
+
+Create a temporary private folder for the demo. The folder contains local tasks and checkpoints. Do not point it at shared or production data.
+
+```sh
+DEMO_DIR=$(mktemp -d)
+uv run --locked python -m agent_platform run --data-dir "$DEMO_DIR" --text "Start the job application" --request-key demo-1 --timezone Asia/Kolkata
+```
+
+The first result is `awaiting_approval`. Replace `apr_replace_with_id` with the `approval_id` from the first result. Use its revision number, shown as 1 in this example, then approve explicitly.
+
+```sh
+uv run --locked python -m agent_platform approve --data-dir "$DEMO_DIR" --approval-id apr_replace_with_id --revision 1 --decision approve
+uv run --locked python -m agent_platform tasks --data-dir "$DEMO_DIR"
+```
+
+Repeat the original `run` command with the same request key. The result should set `replayed` to true and the task list should still contain one entry. `approve --decision decline` exercises the denied path. Use a fresh temporary folder to repeat the demo from the start.
 
 ## Decisions and limits
 
