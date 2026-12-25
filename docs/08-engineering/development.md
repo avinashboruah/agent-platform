@@ -1,6 +1,6 @@
-# Run the Phase 1A CLI
+# Run the Phase 1B CLI
 
-This guide covers [issue #75](https://github.com/avinashboruah/agent-platform/issues/75). The CLI currently prints help and its version. It does not store tasks or contact a provider.
+This guide covers [issue #75](https://github.com/avinashboruah/agent-platform/issues/75). The CLI supports help, version and request previews. It does not store tasks or contact a provider.
 
 ## Clean checkout
 
@@ -27,7 +27,15 @@ uv run --locked ruff check agent_platform
 uv run --locked pyright
 ```
 
-Expect CLI usage, the package version, three passing smoke tests and no lint or type errors. The CLI and tests can run offline after setup. Pyright also needs a working Node.js runtime. Install Node.js ahead of time for an offline check.
+Expect CLI usage, the package version, passing smoke and contract tests and no lint or type errors. The CLI and tests can run offline after setup. Pyright also needs a working Node.js runtime. Install Node.js ahead of time for an offline check.
+
+## Preview a request
+
+```sh
+uv run --locked python -m agent_platform request --text "Start the job application" --request-key demo-1 --timezone Asia/Kolkata
+```
+
+The default mode is `preview`. Expect exit code 0, one proposal and no receipts. A completed preview leaves storage untouched. Add `--mode execute` to exercise the blocked path. It returns exit code 1, a failed result and a blocked receipt. Invalid request fields produce an error with a request ID. Reusing a key with changed content will require the Phase 1C ledger.
 
 ## Decisions and limits
 
