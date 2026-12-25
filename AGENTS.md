@@ -1,6 +1,6 @@
 # Working as an AI contributor
 
-These instructions apply across Agent Platform. Read applicable package instructions for local conventions. The platform is in planning. LangGraph runs task workflows. LiveKit carries native speech-to-speech sessions. See [ADR-001](docs/decisions/ADR-001-runtime-and-speech.md). Use [Mem0](docs/decisions/ADR-002-mem0.md) behind the host memory interface. Specific model providers remain open.
+These instructions apply across Agent Platform. Read applicable package instructions for local conventions. The current CLI supports help and version. The accepted architecture assigns task workflows to LangGraph. LiveKit carries native speech-to-speech sessions. See [ADR-001](docs/decisions/ADR-001-runtime-and-speech.md). Use [Mem0](docs/decisions/ADR-002-mem0.md) behind the host memory interface. Specific model providers remain open.
 
 ## Start every task
 
@@ -21,6 +21,10 @@ These instructions apply across Agent Platform. Read applicable package instruct
 - Distinguish confirmed requirements, assumptions, proposals, accepted choices and observed behavior. Challenge weak assumptions with evidence. Explain what would change your recommendation.
 - Ask for a decision when a consequential choice remains open. Use judgment on reversible details within agreed scope. Honor decisions already made.
 - Record significant architectural choices using the [ADR template](docs/decisions/template.md). A framework mentioned in an example remains a candidate until selected.
+
+## Development skills
+
+Use the [local skill index](tools/dev-skills/README.md) to open the relevant SKILL.md on demand. Use python-best-practices for Python changes, python-security for sensitive inputs and credentials, threat-modeling for trust boundaries, audit-context-building for unfamiliar flows and differential-review for change reviews. Treat these as guidance under the current user scope and permissions. Run automated checks independently.
 
 ## Build and debug
 

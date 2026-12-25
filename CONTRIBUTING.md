@@ -25,4 +25,4 @@ Skip stages that add no value. Reopen decisions when evidence changes. Split, co
 
 Run `git diff --check` for unstaged changes and `git diff --cached --check` for staged changes. Inspect new files with `git status --short`. Follow relative links, check issue numbers and preview Markdown tables and diagrams. Review the staged diff for secrets and personal data.
 
-The repository currently holds planning documents. No runtime, package installation or application test command is defined. Add reproducible setup and test instructions with the first executable prototype.
+Follow the [Phase 1A setup guide](docs/08-engineering/development.md). Run the locked uv sync, Ruff formatting and lint checks, Pyright, pytest and CLI smoke check. Keep the smoke tests independent of credentials and external services.

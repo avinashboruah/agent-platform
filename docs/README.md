@@ -5,6 +5,8 @@
 | Pick the next issue | [Planning board](board.md) |
 | Understand who the platform serves | [Project vision](01-foundation/vision.md) and [purpose](01-foundation/purpose.md) |
 | Plan the first build | [MVP](01-foundation/mvp.md) and [architecture](02-architecture/system-architecture.md) |
+| Set up the CLI and run tests | [Development guide](08-engineering/development.md) · [Compatibility notes](08-engineering/development-setup.md) |
+| Implement the MVP step by step | [Implementation plan](08-engineering/implementation-plan.md) |
 | See proposed assistant behavior | [Life Agent blueprint](../agents/life-agent/README.md) |
 | Prepare a proposal or research note | [Document template](templates/document.md) |
 | Trace a major decision | [Decision index](decisions/README.md) |
