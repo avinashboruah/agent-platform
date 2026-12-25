@@ -3,7 +3,9 @@ name = "agent-platform"
 version = "0.1.0"
 description = "Personal AI agent platform starting with standalone and hosted Life Agent."
 requires-python = ">=3.14,<3.15"
-dependencies = []
+dependencies = [
+    "pydantic>=2,<3",
+]
 
 [dependency-groups]
 dev = [

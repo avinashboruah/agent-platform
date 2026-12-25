@@ -1,10 +1,10 @@
 # Agent Platform implementation plan
 
-**25 December 2026 · Architecture 1.0.0 · Phase 1A CLI baseline implemented**
+**25 December 2026 · Architecture 1.0.0 · Phase 1B request contracts implemented**
 
 **First goal** — In a terminal, ask Life Agent to save “Start the job application”. Approve it, close the program and come back. The task should appear once. Repeating the request should show the original result. Declining a different task should leave the list unchanged.
 
-**Next up is [1B](#1b-define-the-messages-before-connecting-tools).** Follow the [setup guide](development.md) to reproduce Phase 1A. Finish one small change, run its checks and record the result before taking the next. Checkboxes track platform work. The existing skill has its own tests.
+**Next up is [1C](#1c-give-the-host-one-safe-way-to-write).** Follow the [setup guide](development.md) to reproduce Phase 1B. Finish one small change, run its checks and record the result before taking the next. Checkboxes track platform work. The existing skill has its own tests.
 
 [Architecture](../02-architecture/system-architecture.md) · [MVP and demo](../01-foundation/mvp.md) · [Accepted decisions](../decisions/README.md) · [Issue board](../board.md) · [Prototype #83](https://github.com/avinashboruah/agent-platform/issues/83)
 
@@ -93,10 +93,10 @@ Use the [package layout](../02-architecture/system-architecture.md#proposed-repo
 | `tests/integration/test_task_replay.py` | Restart after the task commits but before the reply. Replay returns the same receipt. |
 
 
-- [ ] Create `agent_platform/shared/contracts.py` with the [versioned contracts](../02-architecture/system-architecture.md#core-communication-contracts-12). Keep provider and UI objects outside these messages.
-- [ ] Accept text, request key, time zone and mode. Default to preview. A preview can never dispatch. To save, start an explicit execution request and revalidate the proposed change. The host supplies user, tenant, agent, account, source and permissions. Reject unknown fields, versions and invalid time zones.
-- [ ] Create a minimal standalone entry under `adapters/cli/`. Use a local test identity. Return a safe error with a request ID when validation fails.
-- [ ] Write contract tests before adding storage. Give the same message to a local host and a hosted test double. Compare the proposed action and visible result.
+- [x] Create `agent_platform/shared/contracts.py` with the [versioned contracts](../02-architecture/system-architecture.md#core-communication-contracts-12). Keep provider and UI objects outside these messages.
+- [x] Accept text, request key, time zone and mode. Default to preview. A preview can never dispatch. To save, start an explicit execution request and revalidate the proposed change. The host supplies user, tenant, agent, account, source and permissions. Reject unknown fields, versions and invalid time zones.
+- [x] Create a minimal standalone entry under `adapters/cli/`. Use a local test identity. Return a safe error with a request ID when validation fails.
+- [x] Write contract tests before adding storage. Give the same message to a local host and a hosted test double. Compare the proposed action and visible result.
 
 **Pass when** a forged user ID, unsupported mode or invalid time zone cannot reach a tool. A valid preview returns a proposal with no task write.
 
@@ -371,6 +371,8 @@ Keep evidence short. For each scenario record the revision, environment, inputs,
 
 ## Starting evidence
 
-On 25 December 2026 a clean copy of the Phase 1A files synced offline from cached packages using uv 0.12.10 and Python 3.14.4. Ruff formatting, lint, Pyright, all three smoke tests and CLI help and version passed. The [setup guide](development.md) gives the commands. The application still has no runtime dependencies. Provider integrations and security scans require separate evidence.
+On 25 December 2026 a clean copy of the Phase 1A files synced offline from cached packages using uv 0.12.10 and Python 3.14.4. Ruff formatting, lint, Pyright, all three smoke tests and CLI help and version passed. The [setup guide](development.md) gives the commands. The Phase 1A CLI had no runtime dependencies.
+
+Phase 1B adds Pydantic v2. The local suite passed 30 tests, including checks for blocked execution, oversized serialized proposals, invalid identifiers and blank receipt evidence. The CLI has no executor. Persistent replay checks remain in Step 1C.
 
 The separate Life Management reference suite passed 30 contract tests. Its synthetic examples verified the moved block at version 2 and one reminder after session closure with no repeat. The platform still needs its own integration tests.
