@@ -29,6 +29,7 @@ from agent_platform.host.api.events import EventLog, format_sse
 from agent_platform.host.api.presets import CURATED_PRESETS, PresetId, PresetStore, ToneMode
 from agent_platform.host.approvals.service import ApprovalDecision, cancel_operation
 from agent_platform.host.errors import HostError, NotFoundError, PermissionDeniedError
+from agent_platform.host.memory.fake import MemoryProvider
 from agent_platform.host.runtime import resume_life_agent_approval, run_life_agent_request
 from agent_platform.host.skills.loader import SkillManager, SkillValidationError
 from agent_platform.host.storage.schema import approvals, operations, receipts
@@ -94,6 +95,7 @@ def create_app(
     presets: PresetStore | None = None,
     secure_cookies: bool = False,
     model: TaskModel | None = None,
+    memory: MemoryProvider | None = None,
     privacy_policy: Literal["local_only", "cloud_allowed"] = "local_only",
 ) -> FastAPI:
     """Create the local-first FastAPI host application."""
@@ -207,6 +209,7 @@ def create_app(
                 checkpoints_path=checkpoints_path,
                 request=host_req,
                 model=model,
+                memory=memory,
                 clock=clock,
             )
         except ModelDisclosureError as exc:
@@ -391,6 +394,7 @@ def create_app(
                 expected_revision=body.expected_revision,
                 decision=body.decision,
                 model=model,
+                memory=memory,
                 clock=clock,
             )
         except NotFoundError as exc:

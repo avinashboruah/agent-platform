@@ -122,6 +122,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Explicitly allow sending web requests to a configured cloud LLM provider.",
     )
+    serve_parser.add_argument(
+        "--memory",
+        choices=["fake", "mem0"],
+        default=None,
+        help="Memory backend (default: AGENT_PLATFORM_MEMORY or fake).",
+    )
     return parser
 
 
@@ -265,6 +271,16 @@ def _handle_serve(args: argparse.Namespace) -> int:
     from agent_platform.host.api.app import assert_loopback_host, create_app
     from agent_platform.host.api.auth import AuthenticatedPrincipal, SessionStore
     from agent_platform.host.config import load_dotenv_file
+    from agent_platform.host.memory.fake import MemoryProvider
+    from agent_platform.host.memory.mem0_backend import (
+        HostMemoryRecallAdapter,
+        Mem0QdrantBackend,
+    )
+    from agent_platform.host.memory.service import (
+        DeletionJournal,
+        HostMemoryService,
+        MemoryBackendError,
+    )
 
     load_dotenv_file(Path(".env"))
 
@@ -342,12 +358,36 @@ def _handle_serve(args: argparse.Namespace) -> int:
                 f"http://localhost:{args.port}",
             }
         )
+        memory_mode = (
+            args.memory or os.environ.get("AGENT_PLATFORM_MEMORY", "").strip().lower() or "fake"
+        )
+        selected_memory: MemoryProvider | None = None
+        if memory_mode == "mem0":
+            try:
+                backend = Mem0QdrantBackend(
+                    data_dir=args.data_dir,
+                    allow_cloud_embeddings=allow_cloud,
+                )
+                mem_service = HostMemoryService(
+                    backend=backend,
+                    journal=DeletionJournal(args.data_dir / "deletion_journal.json"),
+                    engine=engine,
+                )
+                selected_memory = HostMemoryRecallAdapter(mem_service)
+                print(
+                    f"Memory backend: Mem0 + Qdrant ({args.data_dir / 'qdrant'})",
+                    flush=True,
+                )
+            except MemoryBackendError as exc:
+                print(f"Memory backend degraded (continuing without Mem0): {exc}", flush=True)
+
         app = create_app(
             engine=engine,
             checkpoints_path=checkpoints_db,
             sessions=sessions,
             allowed_origins=allowed_origins,
             model=selected_model,
+            memory=selected_memory,
             privacy_policy=privacy_policy,
         )
         url_host = f"[{host}]" if ":" in host else host

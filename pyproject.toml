@@ -20,6 +20,14 @@ dependencies = [
 google = [
     "langchain-google-genai>=4.6.1",
 ]
+memory = [
+    "mem0ai>=2.2.1",
+    "qdrant-client>=1.21.0",
+]
+notifications = [
+    "apprise>=2.4.0",
+    "keyring>=25.7.0",
+]
 
 [dependency-groups]
 dev = [
