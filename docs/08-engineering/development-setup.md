@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Active baseline (Phase 1A) |
+| Status | Active baseline (Phase 1D) |
 | Last updated | 2026-12-25 |
 | Related issues | [#75](https://github.com/avinashboruah/agent-platform/issues/75) |
 | Related docs | [Implementation plan](implementation-plan.md) · [Architecture](../02-architecture/system-architecture.md) |

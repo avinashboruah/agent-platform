@@ -1,6 +1,6 @@
 # Working as an AI contributor
 
-These instructions apply across Agent Platform. Read applicable package instructions for local conventions. The current CLI validates requests and previews tasks. Execution remains blocked. The accepted architecture assigns task workflows to LangGraph. LiveKit carries native speech-to-speech sessions. See [ADR-001](docs/decisions/ADR-001-runtime-and-speech.md). Use [Mem0](docs/decisions/ADR-002-mem0.md) behind the host memory interface. Specific model providers remain open.
+These instructions apply across Agent Platform. Read applicable package instructions for local conventions. The standalone CLI can create a task after approval and resume work after restart. The accepted architecture assigns task workflows to LangGraph. LiveKit carries native speech-to-speech sessions. See [ADR-001](docs/decisions/ADR-001-runtime-and-speech.md). Use [Mem0](docs/decisions/ADR-002-mem0.md) behind the host memory interface. Specific model providers remain open.
 
 ## Start every task
 
