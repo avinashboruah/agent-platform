@@ -29,6 +29,7 @@ from agent_platform.host.api.events import EventLog, format_sse
 from agent_platform.host.api.presets import CURATED_PRESETS, PresetId, PresetStore, ToneMode
 from agent_platform.host.approvals.service import ApprovalDecision, cancel_operation
 from agent_platform.host.errors import HostError, NotFoundError, PermissionDeniedError
+from agent_platform.host.mcp.registry import McpRegistry
 from agent_platform.host.memory.fake import MemoryProvider
 from agent_platform.host.runtime import resume_life_agent_approval, run_life_agent_request
 from agent_platform.host.skills.loader import SkillManager, SkillValidationError
@@ -96,11 +97,13 @@ def create_app(
     secure_cookies: bool = False,
     model: TaskModel | None = None,
     memory: MemoryProvider | None = None,
+    mcp_registry: McpRegistry | None = None,
     privacy_policy: Literal["local_only", "cloud_allowed"] = "local_only",
 ) -> FastAPI:
     """Create the local-first FastAPI host application."""
     app = FastAPI(title="Agent Platform Host", version="0.1.0", docs_url=None, redoc_url=None)
     skill_mgr = skills or SkillManager(allowlist={})
+    mcp_mgr = mcp_registry or McpRegistry()
     events = event_log or EventLog()
     preset_store = presets or PresetStore()
     request_ops: dict[tuple[str, str, str], str] = {}
@@ -586,6 +589,21 @@ def create_app(
         require_admin(principal)
         removed = skill_mgr.remove(skill_id)
         return {"id": skill_id, "removed": removed, "user_records_preserved": True}
+
+    @app.get("/api/mcp/connectors")
+    async def list_mcp_connectors(request: Request) -> dict[str, Any]:
+        authenticate_request(request, sessions)
+        return {"connectors": mcp_mgr.list_catalog()}
+
+    @app.post("/api/mcp/connectors/{connector_id}/disconnect")
+    async def disconnect_mcp_connector(connector_id: str, request: Request) -> dict[str, Any]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        require_admin(principal)
+        removed = mcp_mgr.disconnect(connector_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="MCP connector not found.")
+        return {"connector_id": connector_id, "status": "disconnected"}
 
     @app.get("/api/presets")
     async def list_presets(request: Request) -> dict[str, Any]:

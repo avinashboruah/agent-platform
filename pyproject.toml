@@ -28,6 +28,10 @@ notifications = [
     "apprise>=2.4.0",
     "keyring>=25.7.0",
 ]
+google-calendar = [
+    "google-api-python-client>=2.204.1",
+    "google-auth-oauthlib>=1.6.0",
+]
 
 [dependency-groups]
 dev = [

@@ -338,6 +338,25 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
         assert len(client.get("/api/tasks", headers=headers_a).json()["tasks"]) == 1
         assert len(client.get("/api/activity", headers=headers_a).json()["activity"]) >= 2
 
+        # MCP connector catalog lists optional tools disconnected with zero permissions.
+        cats = client.get("/api/mcp/connectors", headers=headers_a)
+        assert cats.status_code == 200
+        gcal = next(c for c in cats.json()["connectors"] if c["connector_id"] == "google-calendar")
+        assert gcal["status"] == "available"
+        assert gcal["permissions_granted"] == 0
+        assert (
+            client.post(
+                "/api/mcp/connectors/google-calendar/disconnect", headers=headers_b
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/mcp/connectors/google-calendar/disconnect", headers=headers_a
+            ).status_code
+            == 200
+        )
+
         # Curated presets: accept valid preset + tone, reject custom prompt / invalid tone.
         ok_preset = client.put(
             "/api/presets/life-agent",
