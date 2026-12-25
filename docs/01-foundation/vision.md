@@ -212,7 +212,7 @@ These questions guide the first trials. The [MVP issue](https://github.com/avina
 - **Autonomy.** Which actions run automatically, which need approval and which stay with the user?
 - **Personalities.** Which presets, names, voices and avatars should ship?
 - **Research.** When does a specialist add enough value to justify a separate agent?
-- **Implementation.** Which harness, orchestration framework, storage and browser tools fit the work?
+- **Implementation.** Can the selected LangGraph workflow recover safely after interruption? Which browser tools fit the work?
 - **Distribution.** How will people install or access the product? What license and business model make sense?
 
 The first milestone is simple. **Help one person plan a real day, handle a disruption and keep a promise.**
