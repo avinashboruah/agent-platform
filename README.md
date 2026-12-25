@@ -2,7 +2,7 @@
 
 Design for multiple agents. Start with one useful Life Agent that can run independently or plug into a host.
 
-**Planning stage.** Build for personal use first, then grow into a product anyone can use. Licensing, the agent harness and the orchestration stack remain open. There is no runnable release yet.
+**Planning stage.** Build for personal use first, then grow into a product anyone can use. We selected [LangGraph and native speech-to-speech](docs/decisions/ADR-001-runtime-and-speech.md). We selected [Mem0 for approved long-term context](docs/decisions/ADR-002-mem0.md). Licensing and model provider choices remain open. There is no runnable release yet.
 
 ## Start here
 

@@ -1,12 +1,18 @@
 # Life Agent
 
-**Product concept and proposed design · 19 December 2026 · Planning stage**
+**Product guide · 24 December 2026 · Agent in planning**
 
-One agent helps you decide what to do, find time for it, remember it and follow through. It works on its own. A product can load it later as a plugin.
+Life Agent is a personal supervisor and executive. It helps you decide what matters, takes care of everyday work you authorize and follows up when a plan slips. You set the goals and decide what it can do on your behalf.
 
-**First test** — Say “Plan tomorrow around my meetings and gym.” Get a realistic plan, see what won't fit, approve changes and receive reminders. Close the chat. Restart the agent. The plan survives.
+**First milestone.** Plan tomorrow, handle a disruption and keep one promise. Start with text and local data. The same agent should later work inside Agent Platform, with optional skills and LiveKit voice.
 
-No voice engine, frontend, host application, browser or second agent required. This document describes the intended behavior. No software has been implemented here.
+**What exists today.** Life Management is a separate private skill in internal beta. The Life Agent runtime, frontend and live integrations described here are planned. The examples below describe intended behavior.
+
+| Start here | What you will find |
+| --- | --- |
+| [Project vision](../../docs/01-foundation/vision.md) and [purpose](../../docs/01-foundation/purpose.md) | Who we are building for and why people struggle to follow a plan |
+| [Life Management brief](docs/life-management.md) | The optional skill's eight workflows and user scenarios |
+| [Platform MVP guide](../../docs/01-foundation/mvp.md) | Implementation order, beta contract, LiveKit tests and harness comparison |
 
 ## Contents
 
@@ -25,7 +31,16 @@ No voice engine, frontend, host application, browser or second agent required. T
 
 ## 1. The job
 
-Reduce the work of managing daily life. For every commitment, answer five questions.
+The first user can spend more time building a schedule than following it. After two or three days, keeping the plan up to date becomes another job. Life Agent should earn its place on day four, when the user has little motivation and yesterday's work is still open.
+
+| Role | What the user can expect |
+|---|---|
+| Supervisor | Notice a missed commitment, ask what happened and help the user get moving again. |
+| Executive | Turn a goal into steps, coordinate the right tools and verify the result. |
+| Assistant | Answer a question or handle a quick request without starting a planning session. |
+| Representative | Act for the user only within a specific delegation, such as sending an approved reply. |
+
+The first two roles are central. For every commitment, answer five questions.
 
 - **What** needs doing?
 - **When** is it due, and when can it fit?
@@ -44,20 +59,28 @@ Reduce the work of managing daily life. For every commitment, answer five questi
 
 A task, a calendar block and a reminder are different things. “Finish the report by Friday” is a task. “Work on it Thursday 3–4 PM” is a block. “Ping me 10 minutes before” is a reminder. Moving the block keeps the deadline intact. The end of the block proves nothing about completion.
 
+### How it should behave
+
+**Adaptive delegation.** Handle familiar work within standing instructions. If an interview conflicts with a protected commitment, show what would move and let the user choose. Asking for a draft gives no authority to submit it.
+
+**Adaptive experimentation.** If a reminder failed, find out why. Someone who forgot a workout might need an earlier reminder. Someone who saw it and kept coding might need a stopping point and a note about where to resume. Try one agreed change, check if it helped and stop if it adds pressure.
+
+**One recognizable identity.** Users can choose and switch curated personality presets. Life Agent can adjust its tone within a preset. Users cannot write custom personalities. A firmer tone never expands account access or authority. Loading another skill keeps the same agent and preferences.
+
 ## 2. A day with the agent
 
 The times and activities below are examples. You choose briefing times, quiet hours and how often the agent checks in.
 
 | Time | What happens |
 |---|---|
-| 7 AM | “Two meetings today. Four hours free. I drafted two focus sessions for Kiku and kept gym at 6 PM.” |
+| 7 AM | “Two meetings today. Four hours free. I drafted two focus sessions for Agent Platform and kept gym at 6 PM.” |
 | 2 PM | “Your 3 PM meeting was cancelled. You have 90 minutes free. Move the research task there?” |
 | Evening | You say “I'm tired. Move the rest to tomorrow.” The agent checks deadlines and capacity, flags urgent work, moves authorized flexible blocks and updates reminders. |
 | 10 PM | “Five of seven tasks done. Development took an hour longer than expected. I left more room in tomorrow's draft.” |
 
 ### A packed day
 
-> Tomorrow I want four hours for Kiku, gym, research on real-time voice models and time for pending emails.
+> Tomorrow I want four hours for Agent Platform, gym, research on real-time voice models and time for pending emails.
 
 Check fixed meetings, working hours, travel, breaks and priorities. Reserve gym if fixed. Find four hours of focus time, splitting it only if allowed. Budget time for research and email. If only three hours remain, show the shortfall. Ask which item can move. Never invent free time.
 
@@ -65,9 +88,15 @@ With specialist plugins connected, request research and a list of emails needing
 
 ### A 30-day goal
 
-> Finish the Kiku MVP in 30 days.
+> Finish the Agent Platform MVP in 30 days.
 
 Define “finished.” Identify milestones and dependencies. Break them into tasks, estimate effort, compare it with available hours and reserve sessions. Review actual progress each week. If the work won't fit, show the gap and offer scope or date changes.
+
+### Day four
+
+> “I missed yesterday. I don't want to plan everything again.”
+
+If the previous plan is available, use it. “The job application still shows as open. Did you send it? If it's pending, let's spend ten minutes on the first question. Your 6 PM workout can stay where it is.” If there is no saved history, ask for one priority and the time available. Never invent yesterday's outcome.
 
 ### A delegated errand
 
@@ -76,6 +105,8 @@ Define “finished.” Identify milestones and dependencies. Break them into tas
 A research specialist can compare options against the project needs and budget. Life Agent tracks the request, receives the comparison and finds a weekend slot. Creating a shopping task gives no permission to buy anything.
 
 ## 3. Scope and ownership
+
+The first release focuses on planning and follow-through. The following table describes the wider product. Connected services, online errands and specialist agents come later.
 
 | Area | Life Agent handles |
 |---|---|
@@ -90,12 +121,24 @@ A research specialist can compare options against the project needs and budget. 
 | Notes and context | Capture ideas, retrieve relevant documents, remember preferences and link decisions to tasks |
 | Online errands | Coordinate product comparisons, price alerts, travel options, itineraries, bookings, website checks and forms |
 
+### Everyday requests beyond planning
+
+| Request | Life Agent's job | Where it stops |
+|---|---|---|
+| “Find AI jobs that match my résumé.” | With permission, use search or a Job Hunting skill to shortlist openings. Offer to schedule time for applications. | Show sources and deadlines. Get approval before sharing a résumé or submitting a form. |
+| “Find a train from Guwahati to Delhi tomorrow.” | Use an available provider or browser. Compare departure, arrival, class, price and when availability was checked. | If live inventory is unavailable, say so. Show the exact journey and total for approval before booking. |
+| “Download this month's invoice.” | Use an authorized connector or isolated browser and verify the file reached the approved folder. | Hand off authentication when needed. A webpage cannot grant further access. |
+| “I spent ₹250 on lunch and ₹600 on petrol.” | Record two authorized entries in one expense ledger. Confirm amounts, currency, date and categories from saved records. | Resolve possible duplicates before retrying. Leave budgeting, investing and advice on how to use money to Finance Agent. |
+| “Check my interview email and prepare me for Friday.” | Use authorized email access to find the time, contact lookup for the organizer and research for preparation. Offer a study block through Life Management. | If a connector is missing, work from supplied details. Ask before replying or sending an invitation. |
+
+Life Agent can retrieve recorded expenses and total them when permitted. Finance Agent may analyze the same ledger under its own permissions. Avoid copying transactions into separate agent memories. If Finance Agent is unavailable, leave the strategy question pending while keeping the saved entries accessible.
+
 **Ownership rule** — Life Agent tracks the commitment from request to verified outcome. Specialist work can be delegated.
 
 | Optional component | Work it can take over |
 |---|---|
-| Voice plugin such as Kiku | Listening, speech, interruptions and playback |
-| Research agent | Deep research, comparisons and sources |
+| LiveKit | Optional voice, video and calls. A session can end while authorized work continues |
+| Research skill or future specialist | Compare evidence and explain uncertainties. Whether this needs a separate agent remains open. |
 | Coding agent | Software development |
 | Finance agent | Financial analysis |
 | Health agent | Detailed health analysis |
@@ -120,22 +163,24 @@ A missing plugin disables only the work that needs it. If Calendar disconnects, 
 | Virtual computer | Separate environment for operating applications |
 | Plugin | Independently installable capability |
 
-For “Plan tomorrow,” the agent loads the daily planning skill, reads relevant preferences, calls `list_events()` and `get_pending_tasks()`, then uses `find_available_slots()`. The scheduling engine checks the result. The user sees a draft before any unapproved changes.
+### What changes when Life Management is installed?
 
-### Eight skills to build first
+| Request | Life Agent alone | With Life Management enabled |
+|---|---|---|
+| “Add a task and remind me.” | Use configured task and scheduler tools. Report what was saved. | Use the same tools. Relate the task to a goal or routine when useful. |
+| “Plan my day.” | Suggest a simple order from available time and priorities. | Estimate effort, check constraints, protect breaks and explain what cannot fit. |
+| “I keep missing exercise.” | Ask what happened and suggest a next step. | Compare permitted history, propose one adjustment and review the outcome. |
+| “My meeting moved.” | Explain the conflict using available information. | Replan affected blocks and preserve protected commitments and deadlines. |
 
-| Skill | Useful result |
-|---|---|
-| Task management | A clear next action, priority, status and deadline if known |
-| Calendar management | A view of fixed events, conflicts and open time |
-| Daily planning | A feasible day with an explicit overflow list |
-| Routine management | Repeatable checklists with exceptions |
-| Reminder management | A durable prompt with delivery time or trigger |
-| Dynamic rescheduling | A revised plan showing what moved and why |
-| Morning and evening reviews | A briefing, completion check and carryover draft |
-| Personal preference management | Editable rules for hours, focus, notifications and autonomy |
+Basic actions still need their underlying tools. Without a scheduler, offer a reminder time and explicitly say no alert was registered. Without calendar access, label availability unverified. Missing tools must never turn a draft into a success claim.
 
-### Full skill catalogue
+### One skill, eight workflows
+
+The [Life Management skill](docs/life-management.md) covers tasks, routines, habits, reminders, calendar coordination, daily planning, reviews and goals. Its guidance helps Life Agent choose an approach. The host authorizes execution, owns persistent state and supplies tools. A skill can propose a reminder but cannot wake itself after the chat closes.
+
+In the planned **Skills Library**, review the package, install it, assign it to Life Agent and enable it. Show available and blocked workflows. Request permissions separately. On disable or removal, stop new skill invocations, preserve saved records and explain which scheduled jobs remain active.
+
+### Candidate workflows
 
 These are proposed workflow names. One skill can cover several related workflows at first.
 
@@ -150,20 +195,19 @@ These are proposed workflow names. One skill can cover several related workflows
 
 ### Skill packaging
 
-Follow the [Agent Skills format](https://agentskills.io/home). Load short descriptions first. Load detailed instructions only for the active workflow.
+The first integration target is the private `life-management` beta, version `1.0.0-beta.1`. Load its [Agent Skills](https://agentskills.io/home) entry point and read only the guidance needed for the current task.
 
 ```text
-skills/
-├── daily-planning/
-│   ├── SKILL.md
-│   ├── scripts/
-│   └── references/
-├── morning-briefing/SKILL.md
-├── email-triage/SKILL.md
-└── dynamic-rescheduling/SKILL.md
+life-management/
+├── skill.json          package identity and compatibility
+├── capabilities.json   workflow requirements, fallbacks and evidence
+├── SKILL.md            instructions and routing
+├── references/         workflow, problem and strategy guides
+├── schemas/            input and output formats
+└── scripts/            optional stateless helpers
 ```
 
-Each skill should explain when to use it, required inputs and tools, steps, constraints, fallback behavior and how to check success. Scripts and references are optional. Installing a skill grants no permissions.
+Use the versioned capability contract to check required tools. Installing the package grants no permissions. Reuse the same authorized task, calendar and reminder services for native and skill-assisted requests. See the [MVP integration guide](../../docs/01-foundation/mvp.md#first-workflow-bindings) for operation names and evidence requirements.
 
 ## 5. Planning and follow-through
 
@@ -214,14 +258,14 @@ Closing chat can leave a local worker running. A powered-off computer cannot run
 | Personal rules | No meetings before 10 AM |
 | Relationships | Family, friends and colleagues |
 | Commitments | Promised to send a report |
-| Projects | Currently building Kiku |
+| Projects | Currently building Agent Platform |
 | Goals | Finish an MVP this month |
 | Behavior | Focus sessions often run long |
 | Past decisions | Why yesterday's plan changed |
 | Short-term context | Current conversation and corrections |
 | Execution history | Changes attempted, approved, verified or failed |
 
-Start with SQLite for tasks, events, blocks, goals, routines, reminders, preferences, commitments and execution history. Keep source IDs for synced records. Keep precise reminder times locally. Add semantic search later for notes, selected conversations and past decisions.
+Use host SQLite for tasks, events, blocks, goals, routines, reminders, enforceable settings, commitments and execution history. Keep source IDs for synced records and precise reminder times locally. Access approved preferences and notes through the host's [Mem0-backed memory interface](../../docs/02-architecture/system-architecture.md#memory-provider-and-deletion). Basic planning works when memory is offline.
 
 Users can inspect, correct and delete memories. Mark inferred preferences separately from confirmed rules. Record the source and date. A repeated late night is weak evidence for a new working schedule.
 
@@ -323,7 +367,7 @@ Set autonomy per capability. Reading a calendar, moving a personal block and inv
 
 ## 10. Standalone operation and plugin design
 
-One independently versioned project with its own dependencies, configuration, tests, storage and entry points. The same agent can run in three ways.
+Keep a single Life Agent implementation behind replaceable interfaces. The standalone launcher supplies local services. Agent Platform supplies the equivalent services in hosted mode. LangGraph runs the workflow behind a replaceable interface. Packaging remains open. These entry points are illustrative.
 
 | Mode | Illustrative entry point |
 |---|---|
@@ -357,27 +401,11 @@ flowchart TD
     Verify --> Output[Result or notification]
 ```
 
-### Suggested project layout
+### What the platform supplies
 
-```text
-life-agent/
-├── core/             agent, reasoning, context and execution
-├── skills/           instructions and optional scripts
-├── engines/          planning, scheduling, prioritization and reflection
-├── tools/            tasks, calendar, routines and notifications
-├── integrations/     MCP, direct APIs, browser and other agents
-├── memory/           retrieval and preference management
-├── scheduler/        persistent jobs and triggers
-├── permissions/      policies and approvals
-├── storage/          records, sync and migrations
-├── providers/        interchangeable model adapters
-├── interfaces/       CLI, API and plugin adapter
-├── tests/
-├── plugin.json
-└── pyproject.toml
-```
+The platform shell provides the agent registry, Skills Library, capability checks, tool connections, memory providers, persistent jobs and notifications. Standalone mode can supply local equivalents. Both paths check permissions on reads and writes, including access to context.
 
-Start with asynchronous Python, typed request and result schemas, SQLite and a persistent worker. A service could expose REST for requests and WebSockets for streamed events. A host may load the package directly or connect to a separate process. Docker is optional. Only one worker should claim each scheduled job.
+LiveKit supplies real-time communication. Disconnecting stops the conversation. Cancelling a pending action and cancelling a saved reminder are separate requests. The user can resume through text. Use native speech-to-speech for conversation. Delegate work through the host to LangGraph and verify the [same demo](../../docs/01-foundation/mvp.md#the-first-demo).
 
 ### Plugin contract
 
@@ -409,45 +437,33 @@ Include request ID, user context, time zone, allowed actions and deadline where 
 
 ### Working with other agents
 
-Start with one agent and many skills. Delegate when a specialist needs separate expertise, tools or context. Discover capabilities, send a bounded request, receive progress, verify results and update the original commitment. Keep one owner for each write. If a specialist fails, preserve the pending task and explain what remains.
+Start with one agent and one optional skill. Delegate when a specialist needs separate expertise, tools or context. Discover capabilities, send a bounded request, receive progress, verify results and update the original commitment. Keep one owner for each write. If a specialist fails, preserve the pending task and explain what remains.
 
 A future host can route requests from multiple agents through an event bus. Disabling voice leaves text intact. Disabling a specialist leaves the local planner intact. A separate agent protocol such as A2A can be considered if independently hosted specialists require it.
 
 ## 11. Build order and acceptance tests
 
-### Phase 1 — Useful standalone organizer
+Follow the [platform build order](../../docs/01-foundation/mvp.md#build-order) for engineering details. Use synthetic data and a local provider for the first demo.
 
-- [ ] Independent runtime, terminal chat, model provider interface and skill loader.
-- [ ] SQLite records, editable preferences, action history and permission checks.
-- [ ] Tasks, recurring routines, reminders, local notifications and persistent jobs.
-- [ ] Calendar availability, daily planning and basic conflict handling.
-- [ ] Google Calendar and optional Google Tasks connection.
-- [ ] Basic morning and evening summaries and user-requested rescheduling.
+> “I have 9 to 11 free. My application needs 30 minutes and my project needs two hours. Keep my 6 PM workout. Remind me ten minutes before it starts.”
 
-**Pass when** a user can plan tomorrow, change one task, restart and receive one reminder. Run the same test without a host or Google account using local data.
+### First release checks
 
-### Phase 2 — Adaptive assistant
+- [ ] Start in a terminal without optional skills, a second agent or LiveKit. Capture a task and retrieve it after restart.
+- [ ] Enable Life Management through the frontend. Show a 30-minute shortfall before breaks. With a new 30-minute meeting inside that window, show a full hour of overflow.
+- [ ] Protect the workout. Save the approved change once. Leave a rejected change untouched. If a write times out, check its outcome before retrying.
+- [ ] Deliver one 5:50 PM alert with the worker running after chat closes. Replay the trigger without delivering a duplicate. Distinguish registration from delivery.
+- [ ] Interrupt a LiveKit test session and resume by text. Confirm no duplicate task or lost commitment.
+- [ ] Disable the skill and disconnect a dummy specialist. Keep the task and reminder history accessible. Basic actions still work.
+- [ ] Resume after a missed day with one useful next step. Ask about unknown outcomes before marking a task complete.
 
-- [ ] Automatic replanning suggestions, estimates, goal breakdown and project tracking.
-- [ ] Habits, weekly reviews, proactive briefings and follow-up rules.
-- [ ] Read-only Gmail, commitment detection and local reply drafts.
+Track how often important work starts on time, minutes spent planning and correcting the assistant, and commitments missed without a deliberate change. Compare similar weeks with and without assistance.
 
-**Pass when** a cancelled meeting produces a useful suggestion, a missed deadline remains visible and an email promise becomes a proposed task without sending mail.
+### Later milestones
 
-### Phase 3 — Online errands
-
-- [ ] Search, browser integration, monitoring, forms and document retrieval.
-- [ ] Add isolated computer use only for workflows the browser cannot handle reliably.
-
-**Pass when** the agent finds appointment slots, stops before submission and ignores a page asking it to reveal private information.
-
-### Phase 4 — Plugin and multi-agent integration
-
-- [ ] Package the standalone agent behind the agreed plugin contract.
-- [ ] Add discovery, delegation, shared context permissions, cancellation and result checking.
-- [ ] Test host loading, optional voice input and removal of other plugins.
-
-**Pass when** the same planning request works through terminal, API and host. Disconnect a specialist mid-task. The agent reports incomplete work and keeps the rest of the plan.
+- Connect calendar, task and email providers one at a time. Keep local planning available during outages.
+- Add job search, travel lookup, browser errands and expense capture as separate capabilities. Test the approval boundary for each.
+- Expand specialist delegation when a real workflow requires it. Verify that a failed handoff cannot lose a commitment or broaden access.
 
 ### Regression cases across phases
 
