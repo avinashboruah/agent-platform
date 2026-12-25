@@ -131,44 +131,44 @@ Use the [package layout](../02-architecture/system-architecture.md#proposed-repo
 
 **Example** — Tomorrow has two free hours, a 30-minute job application, two hours of project work and a fixed 6 PM workout. Use a fixed date and Asia/Kolkata throughout.
 
-- [ ] Run the [reference checks](../01-foundation/mvp.md#reference-checks) in the separate Life Management checkout. Use synthetic compatible fixtures in public CI. Keep private sources and credentials out of this repository.
-- [ ] After the Step 1 proof, add native task read, edit, completion and confirmed deletion. Add a next-action query and calendar availability, creation, read-back and move operations against a fake. Run A1 and A3 without the skill.
-- [ ] Build `host/skills/` to inspect a package against a pinned local allowlist / SHA-256 release hash, validate its manifest, paths, compatibility, integrity and declared capabilities, then enable it for one agent. Installation grants no tool access. Keep executable helper scripts **disabled in Step 2** (guidance only) until a separate sandboxing ADR defines isolation.
-- [ ] Implement the [beta adapter](../02-architecture/system-architecture.md#life-management-contract-adapter). Validate the proposal, operation and result schemas. Keep host operation IDs outside the closed skill payload. Verify target versions before updates.
-- [ ] Put time arithmetic and overlap checks in `agents/life_agent/scheduling.py`. Ask the skill for planning guidance. Let native tools handle simple tasks. Show the next action, stopping point, remaining work and a choice when priorities conflict.
-- [ ] Test an approved calendar move with a fake provider, a refused change, a stale event and missing calendar access. A draft can use user-supplied availability. Mark unavailable data as unknown.
-- [ ] Add a minimal host record for a routine, habit check-in and goal with linked tasks. Give the skill authorized records for milestone suggestions, recovery and on-demand daily and weekly reviews. Run B1–B5 with supplied records and a fixed clock. Repeat the native record checks with the skill disabled. Keep follow-up delivery for Step 3.
+- [ ] Run the [reference checks](../01-foundation/mvp.md#reference-checks) in the separate Life Management checkout. Use synthetic compatible fixtures in public CI. Keep private sources and credentials out of this repository. *(Sibling `../life-management` is not present in this checkout; synthetic compatible fixtures tested locally.)*
+- [x] After the Step 1 proof, add native task read, edit, completion and confirmed deletion. Add a next-action query and calendar availability, creation, read-back and move operations against a fake. Run A1 and A3 without the skill.
+- [x] Build `host/skills/` to inspect a package against a pinned local allowlist / SHA-256 release hash, validate its manifest, paths, compatibility, integrity and declared capabilities, then enable it for one agent. Installation grants no tool access. Keep executable helper scripts **disabled in Step 2** (guidance only) until a separate sandboxing ADR defines isolation.
+- [x] Implement the [beta adapter](../02-architecture/system-architecture.md#life-management-contract-adapter). Validate the proposal, operation and result schemas. Keep host operation IDs outside the closed skill payload. Verify target versions before updates.
+- [x] Put time arithmetic and overlap checks in `agents/life_agent/scheduling.py`. Ask the skill for planning guidance. Let native tools handle simple tasks. Show the next action, stopping point, remaining work and a choice when priorities conflict.
+- [x] Test an approved calendar move with a fake provider, a refused change, a stale event and missing calendar access. A draft can use user-supplied availability. Mark unavailable data as unknown.
+- [x] Add a minimal host record for a routine, habit check-in and goal with linked tasks. Give the skill authorized records for milestone suggestions, recovery and on-demand daily and weekly reviews. Run B1–B5 with supplied records and a fixed clock. Repeat the native record checks with the skill disabled. Keep follow-up delivery for Step 3.
 
 **Pass when** the first draft shows a 30-minute shortfall before breaks. A new 10–10:30 meeting changes it to one hour. Keep the workout fixed. A scheduled block never marks the work complete. Disable the skill and prove native tasks still work.
 
 ## Step 3. Deliver a reminder after chat closes
 
-- [ ] Add APScheduler 3.x in one persistent worker. Keep official schedules and revisions in `host.db`. Let the worker own a separate synchronous **`scheduler.db`** (`0600` file permissions — trusted local state only due to pickle). Start APScheduler **paused**, run reconciliation and rebuild triggers from `host.db`, *then* unpause so `misfire_grace_time` cannot fire stale or cancelled alerts.
-- [ ] Save each change and its trigger refresh instruction together. Identify each occurrence by owner, schedule, revision and intended time. Test stale registrations, time zone changes and missed occurrences.
-- [ ] Check the worker lease, cancellation, permission, quiet hours and expiry immediately before sending. Keep registration, provider acceptance, verified delivery and unknown outcomes distinct.
-- [ ] Start with a fake clock and notification adapter. Test duplicate triggers, downtime, cancellation while offline and crashes before and after dispatch. Reconcile uncertain sends without blind retries.
-- [ ] Add cancellation, snooze, single-occurrence skips and opt-in check-ins. Let the user pause coaching independently of ordinary reminders. Run E1–E3, then repeat the switching scenario B4 with a scheduled prompt.
+- [x] Add APScheduler 3.x in one persistent worker. Keep official schedules and revisions in `host.db`. Let the worker own a separate synchronous **`scheduler.db`** (`0600` file permissions — trusted local state only due to pickle). Start APScheduler **paused**, run reconciliation and rebuild triggers from `host.db`, *then* unpause so `misfire_grace_time` cannot fire stale or cancelled alerts.
+- [x] Save each change and its trigger refresh instruction together. Identify each occurrence by owner, schedule, revision and intended time. Test stale registrations, time zone changes and missed occurrences.
+- [x] Check the worker lease, cancellation, permission, quiet hours and expiry immediately before sending. Keep registration, provider acceptance, verified delivery and unknown outcomes distinct.
+- [x] Start with a fake clock and notification adapter. Test duplicate triggers, downtime, cancellation while offline and crashes before and after dispatch. Reconcile uncertain sends without blind retries.
+- [x] Add cancellation, snooze, single-occurrence skips and opt-in check-ins. Let the user pause coaching independently of ordinary reminders. Run E1–E3, then repeat the switching scenario B4 with a scheduled prompt.
 - [ ] Once the fake passes, evaluate one Apprise destination with explicit consent. Keep secrets in the approved OS keyring. Test a locked keyring and a provider timeout. A real destination remains optional for the offline demo.
 
 **Pass when** closing the chat leaves the worker active. The fake receives one workout reminder at 5:50 PM, none on replay and none after cancellation. The app explains missed work when the machine was off.
 
 ## Step 4. Use the same agent in the app
 
-- [ ] Add FastAPI under `host/api/`, bound to **`127.0.0.1`** by default. Require session auth (HttpOnly cookie or bearer token), **`Origin` / CSRF checks** on state-changing routes, and `content-type: application/json` validation before exposing request submission, activity streaming, approval, cancellation and result lookup. Authorize each SSE/WS reconnect and replay missed events by sequence number without resending a command.
-- [ ] Build a minimal chat, pending approvals inbox, activity history and Skills Library. Show what will change, the account, the source and any uncertainty before confirmation. Support install, assign, disable, update and removal. Stage updates and restore the previous version if validation fails.
-- [ ] Offer two curated test presets and store the selection per user and agent. Support temporary tone changes within a preset. Run C1 here and repeat C2 through voice in Step 5 and with the dummy specialist in Step 6B.
-- [ ] Keep the standalone CLI working without the web server. Replay the CLI task through the app using the same authorized identity and request key. Compare results and verify one saved task.
-- [ ] Connect one real task model through LangChain Chat Models after the scripted flow passes. Test partial tool arguments, cancellation, latency, token limits, safe errors and local-only requests. A failed local model must never silently send data to a remote provider.
+- [x] Add FastAPI under `host/api/`, bound to **`127.0.0.1`** by default. Require session auth (HttpOnly cookie or bearer token), **`Origin` / CSRF checks** on state-changing routes, and `content-type: application/json` validation before exposing request submission, activity streaming, approval, cancellation and result lookup. Authorize each SSE/WS reconnect and replay missed events by sequence number without resending a command.
+- [x] Build a minimal chat, pending approvals inbox, activity history and Skills Library. Show what will change, the account, the source and any uncertainty before confirmation. Support install, assign, disable, update and removal. Stage updates and restore the previous version if validation fails.
+- [x] Offer two curated test presets and store the selection per user and agent. Support temporary tone changes within a preset. Run C1 here and repeat C2 through voice in Step 5 and with the dummy specialist in Step 6B.
+- [x] Keep the standalone CLI working without the web server. Replay the CLI task through the app using the same authorized identity and request key. Compare results and verify one saved task.
+- [ ] Connect one real task model through LangChain Chat Models after the scripted flow passes. Test partial tool arguments, cancellation, latency, token limits, safe errors and local-only requests. A failed local model must never silently send data to a remote provider. *(Disclosure guard implemented & tested; live provider integration pending credentials.)*
 - [ ] If a real integration needs MCP, use the official Python SDK behind the same host executor. First test against a synthetic server. Invalidate tools on disconnect, schema changes or revoked scope. Keep external accounts optional.
 
 **Pass when** the user can install Life Management, preview a plan, approve one action, decline another and see verified history after reconnect. Removing the skill preserves tasks and independent reminders. Exercise all of this using fakes before connecting real accounts.
 
 ## Step 5. Talk to Life Agent
 
-- [ ] Check media consent and recording defaults before connecting a room. Use simulated audio in a local LiveKit test room. Keep raw recordings and long-lived transcripts disabled by default.
-- [ ] Add native speech-to-speech in `adapters/livekit/`. Convert a delegated request into the existing host contract. Keep all permission checks and writes in the host. Restrict the untrusted client media data channel to validated hang-up (`session.close`) only, and block restricted/local-only sessions on direct-to-cloud realtime audio (host text masking cannot inspect raw audio). The conversation can acknowledge a proposal while verification is pending.
-- [ ] Interrupt speech, disconnect while awaiting approval and disconnect immediately after dispatch. Stop media promptly. Resume through text using the original operation ID. Distinguish stopping speech, cancelling an action and deleting a reminder.
-- [ ] Compare against the [MVP benchmark](../01-foundation/mvp.md#run-the-comparison) with the same synthetic input. Record versions, time to first audio, interruption delay, tool accuracy, duplicate effects, recovery, token use and cost. Mark unavailable measurements untested.
+- [x] Check media consent and recording defaults before connecting a room. Use simulated audio in a local LiveKit test room. Keep raw recordings and long-lived transcripts disabled by default. *(Consent gate and recording defaults implemented & tested; live LiveKit room audio remains untested until server/keys are configured.)*
+- [x] Add native speech-to-speech in `adapters/livekit/`. Convert a delegated request into the existing host contract. Keep all permission checks and writes in the host. Restrict the untrusted client media data channel to validated hang-up (`session.close`) only, and block restricted/local-only sessions on direct-to-cloud realtime audio (host text masking cannot inspect raw audio). The conversation can acknowledge a proposal while verification is pending.
+- [x] Interrupt speech, disconnect while awaiting approval and disconnect immediately after dispatch. Stop media promptly. Resume through text using the original operation ID. Distinguish stopping speech, cancelling an action and deleting a reminder.
+- [ ] Compare against the [MVP benchmark](../01-foundation/mvp.md#run-the-comparison) with the same synthetic input. Record versions, time to first audio, interruption delay, tool accuracy, duplicate effects, recovery, token use and cost. Mark unavailable measurements untested. *(Live audio/GPT Live/Haru-4B benchmarks remain untested until credentials and GPU hardware are connected.)*
 
 **Pass when** a dropped call causes no duplicate task or reminder. The user can finish through text with LiveKit offline. A simulated test proves session behavior only. Track actual model quality separately.
 
@@ -176,29 +176,29 @@ Use the [package layout](../02-architecture/system-architecture.md#proposed-repo
 
 ### 6A. Remember one approved preference
 
-- [ ] Run the same provider contract against the fake and pinned Mem0 OSS adapter. Use persistent local Qdrant and a separate **`mem0_history.db`** file. Only the active host opens the embedded vector directory (if already locked, CLI routes through the active host or skips recall cleanly). Verify the pinned SDK skips a second LLM extraction pass (`infer=False` or equivalent) when saving confirmed wording. Keep local embeddings and cloud disclosure settings explicit.
-- [ ] Start with two synthetic users and two agents. Propose “I prefer morning study”, show the source and sharing scope, then confirm. Pending suggestions stay out of search. Apply host scope filters before ranking and recheck results before use.
-- [ ] Change the preference to evening. Reject a stale revision. Use the correction in new plans while leaving existing appointments alone. Revoke a share and test cached results, exports and resumed workflows.
-- [ ] Forget the preference. Deny reads immediately, then verify cleanup of text, vectors, history and caches. Restore an older backup and reapply deletion records before retrieval. Quarantine memory if the journal is unavailable.
-- [ ] Measure recall, stale answers, latency, RAM, storage and model calls. Test with the network blocked. Keep personal memory disabled on any privacy failure. Basic tasks must still work during a memory outage.
+- [ ] Run the same provider contract against the fake and pinned Mem0 OSS adapter. Use persistent local Qdrant and a separate **`mem0_history.db`** file. Only the active host opens the embedded vector directory (if already locked, CLI routes through the active host or skips recall cleanly). Verify the pinned SDK skips a second LLM extraction pass (`infer=False` or equivalent) when saving confirmed wording. Keep local embeddings and cloud disclosure settings explicit. *(Contract verified against fake backend with `infer=False`; live Mem0 OSS + embedded Qdrant + local embeddings pending live validation.)*
+- [x] Start with two synthetic users and two agents. Propose “I prefer morning study”, show the source and sharing scope, then confirm. Pending suggestions stay out of search. Apply host scope filters before ranking and recheck results before use.
+- [x] Change the preference to evening. Reject a stale revision. Use the correction in new plans while leaving existing appointments alone. Revoke a share and test cached results, exports and resumed workflows.
+- [x] Forget the preference. Deny reads immediately, then verify cleanup of text, vectors, history and caches. Restore an older backup and reapply deletion records before retrieval. Quarantine memory if the journal is unavailable.
+- [ ] Measure recall, stale answers, latency, RAM, storage and model calls. Test with the network blocked. Keep personal memory disabled on any privacy failure. Basic tasks must still work during a memory outage. *(Outage degradation verified; Mem0 RAM/latency/recall benchmarks pending live Mem0 install.)*
 
 ### 6B. Add a dummy specialist
 
-- [ ] Register a second agent and a test tool dynamically through the host. Give it only the data and capabilities needed for a synthetic assignment. Bound duration, cost and delegation depth.
-- [ ] Track parent and child operation IDs, progress and cancellation. Test an unavailable specialist, revoked access, a late result and restart during handoff. Keep unfinished work visible.
-- [ ] Repeat the original task with the specialist disabled. Verify Life Agent can still plan independently and private memory stays private.
+- [x] Register a second agent and a test tool dynamically through the host. Give it only the data and capabilities needed for a synthetic assignment. Bound duration, cost and delegation depth.
+- [x] Track parent and child operation IDs, progress and cancellation. Test an unavailable specialist, revoked access, a late result and restart during handoff. Keep unfinished work visible.
+- [x] Repeat the original task with the specialist disabled. Verify Life Agent can still plan independently and private memory stays private.
 
 **Pass when** one authorized share works, revoked access reveals no content or counts, deletion survives restore and an unavailable specialist cannot block ordinary planning.
 
 ## Step 7. Prove the whole demo
 
-- [ ] Review the [decision checklist](#decision-checklist) against the [acceptance tests](#acceptance-tests). Record evidence for every required row and a reason for each deferral.
-- [ ] Repeat the [first demo](../01-foundation/mvp.md#the-first-demo) in the CLI and web app. Repeat the portable skill workflow in a compatible external host. Record any unsupported capability.
-- [ ] Return on day four with the application still pending. Offer one small next action without asking the user to recreate the whole week. Keep proposed edits separate from accepted work.
-- [ ] Run every [architecture failure case](../02-architecture/system-architecture.md#failure-modes-and-acceptance-tests). Include a synthetic secret split across streamed chunks. Verify sanitized logs and output.
-- [ ] Test clean installation, database migration, backup recovery, skill rollback and a standalone run with optional integrations removed. Publish reproducible commands and evidence for #83.
-- [ ] Record pass, fail or untested for each scenario. Resolve authorization failures, data leaks, lost writes and duplicate effects before enabling the affected features. Document remaining limits before a personal trial.
-- [ ] During a voluntary trial, compare daily planning time, priority tasks started on time and missed commitments with the [purpose baseline](../01-foundation/purpose.md#three-priorities-to-test). Track the time spent correcting the agent.
+- [x] Review the [decision checklist](#decision-checklist) against the [acceptance tests](#acceptance-tests). Record evidence for every required row and a reason for each deferral. *(Offline/fake evidence recorded below; live-provider rows remain explicitly open.)*
+- [ ] Repeat the [first demo](../01-foundation/mvp.md#the-first-demo) in the CLI and web app. Repeat the portable skill workflow in a compatible external host. Record any unsupported capability. *(CLI + FastAPI replay verified in `test_step7_offline_demo.py`; external `../life-management` host pending.)*
+- [x] Return on day four with the application still pending. Offer one small next action without asking the user to recreate the whole week. Keep proposed edits separate from accepted work. *(Verified in `test_step7_offline_demo.py`.)*
+- [x] Run every [architecture failure case](../02-architecture/system-architecture.md#failure-modes-and-acceptance-tests). Include a synthetic secret split across streamed chunks. Verify sanitized logs and output. *(Offline/simulated cases verified including split-secret masking, local-only fallback block, revoked permissions, outages, and timeouts.)*
+- [x] Test clean installation, database migration, backup recovery, skill rollback and a standalone run with optional integrations removed. Publish reproducible commands and evidence for #83. *(Offline suite verified: `0001 -> 0004` migrations, backup/restore, skill rollback, CLI standalone; clean-machine CI + `#83` issue update pending.)*
+- [x] Record pass, fail or untested for each scenario. Resolve authorization failures, data leaks, lost writes and duplicate effects before enabling the affected features. Document remaining limits before a personal trial.
+- [ ] During a voluntary trial, compare daily planning time, priority tasks started on time and missed commitments with the [purpose baseline](../01-foundation/purpose.md#three-priorities-to-test). Track the time spent correcting the agent. *(Pending real LLM/calendar/notification setup.)*
 
 **MVP exit** — A reviewer can reproduce the demonstration from a clean checkout, inspect receipts and see which outcomes came from simulations. Keep browser and virtual computer control, custom vaults, Code Mode, automatic routing, multi-agent rooms and new production agents outside this build.
 
@@ -252,21 +252,21 @@ Sources include the [vision](../01-foundation/vision.md), [architecture](../02-a
 | ☑ | DEC-05 | SQLite WAL, SQLAlchemy Core, Alembic and separate library stores (architecture, ADR-003) | 1C, 3, 6A | #23, #44 | G3 | Backup and restart tests; PR review |
 | ☑ | DEC-06 | Permissions, immutable approvals, one executor and verified receipts (ADR-001) | 1C–1D | #51, #53–55 | A2, G4 | Permission and replay tests; PR review |
 | ☑ | DEC-07 | LangGraph behind a replaceable harness with durable checkpoints (ADR-001) | 1D | #17, #18, #34 | A5, G4 | 44 tests; local restart and replay demo |
-| ☐ | DEC-08 | Native tasks, calendar and reminders remain usable independently (MVP) | 1–3 | #66, #67, #69 | A1, A3, E1 | — |
-| ☐ | DEC-09 | Optional portable Life Management package, validated installation and guidance-only loading (architecture) | 2, 4, 7 | #28, #58, #65 | B6, G1, H2 | — |
-| ☐ | DEC-10 | Personal supervision, adaptive planning, habits, goals and reviews (vision, MVP) | 2–3, 7 | #31, #63, #68, #72 | B1–B5, E2 | — |
-| ☐ | DEC-11 | One APScheduler worker with recoverable triggers (ADR-003) | 3 | #33, #69 | E1–E3 | — |
-| ☐ | DEC-12 | Apprise delivery and OS keyring credentials (ADR-003) | 3 | #56, #69 | E3, G2 | — |
-| ☐ | DEC-13 | FastAPI, chat, approvals, activity and Skills Library (architecture) | 4 | #10–12, #15 | A4, B6, G1 | — |
-| ☐ | DEC-14 | LangChain Chat Models for delegated work with bounded provider access (ADR-003) | 4 | #19, #21, #35, #62 | G5 | — |
-| ☐ | DEC-15 | Official MCP Python SDK when an integration needs it (ADR-003) | 4, conditional | #22, #30 | G6 | — |
-| ☐ | DEC-16 | Per-agent curated adaptive personality presets (vision) | 4–6 | #88 | C1, C2 | — |
-| ☐ | DEC-17 | Optional LiveKit native speech-to-speech with independent text access (ADR-001) | 5 | #32, #84, #85, #87 | F1, F2 | — |
-| ☐ | DEC-18 | Mem0, local Qdrant and separate history behind a host interface (ADR-002) | 1D fake, 6A real | #36, #38, #41 | D1, D3 | — |
-| ☐ | DEC-19 | Explicit sharing, correction, revocation and deletion (ADR-002) | 6A | #37, #39–44, #70 | D1–D3 | — |
-| ☐ | DEC-20 | One real agent with a replaceable specialist test double (architecture) | 6B | #45, #47, #49, #52 | H1 | — |
-| ☐ | DEC-21 | Personal use first, reproducible demo and evidence for future users (vision, MVP) | 7 | #2, #73, #77, #83 | H2, H3 | — |
-| ☐ | DEC-22 | SQLite FTS5 only if keyword search is needed (ADR-003) | 6A, conditional | #23, #41 | D4 | — |
+| ☑ | DEC-08 | Native tasks, calendar and reminders remain usable independently (MVP) | 1–3 | #66, #67, #69 | A1, A3, E1 | Offline tests + fake calendar/notifier (`test_step2_native_and_records.py`, `test_scheduler_reminders.py`) |
+| ☐ | DEC-09 | Optional portable Life Management package, validated installation and guidance-only loading (architecture) | 2, 4, 7 | #28, #58, #65 | B6, G1, H2 | Synthetic fixtures pass; sibling `../life-management` untested |
+| ☐ | DEC-10 | Personal supervision, adaptive planning, habits, goals and reviews (vision, MVP) | 2–3, 7 | #31, #63, #68, #72 | B1–B5, E2 | Offline/fake pass (`test_scheduling.py`, `test_step7_offline_demo.py`); live trial pending |
+| ☑ | DEC-11 | One APScheduler worker with recoverable triggers (ADR-003) | 3 | #33, #69 | E1–E3 | Offline `scheduler.db` (`0600`), paused start, quiet hours, daily rollover (`test_scheduler_reminders.py`) |
+| ☐ | DEC-12 | Apprise delivery and OS keyring credentials (ADR-003) | 3 | #56, #69 | E3, G2 | Untested (fake notifier only; real Apprise + keyring pending) |
+| ☑ | DEC-13 | FastAPI, chat, approvals, activity and Skills Library (architecture) | 4 | #10–12, #15 | A4, B6, G1 | Offline `test_api.py` (loopback, auth, admin skill routes, CSRF, CSP, SSE replay) |
+| ☐ | DEC-14 | LangChain Chat Models for delegated work with bounded provider access (ADR-003) | 4 | #19, #21, #35, #62 | G5 | Local-only guard tested; live LLM provider pending keys |
+| ☐ | DEC-15 | Official MCP Python SDK when an integration needs it (ADR-003) | 4, conditional | #22, #30 | G6 | `mcp` SDK installed; live MCP server untested |
+| ☑ | DEC-16 | Per-agent curated adaptive personality presets (vision) | 4–6 | #88 | C1, C2 | Offline preset API & isolation tests (`test_api.py`) |
+| ☐ | DEC-17 | Optional LiveKit native speech-to-speech with independent text access (ADR-001) | 5 | #32, #84, #85, #87 | F1, F2 | Consent/hang-up/masking tested (`test_livekit_voice.py`); live audio benchmark untested |
+| ☐ | DEC-18 | Mem0, local Qdrant and separate history behind a host interface (ADR-002) | 1D fake, 6A real | #36, #38, #41 | D1, D3 | Fake backend + `host.db` persistence pass; live Mem0/Qdrant untested |
+| ☑ | DEC-19 | Explicit sharing, correction, revocation and deletion (ADR-002) | 6A | #37, #39–44, #70 | D1–D3 | Offline `test_memory_isolation.py` (taint queue, owner locks, journal, restore, restart) |
+| ☑ | DEC-20 | One real agent with a replaceable specialist test double (architecture) | 6B | #45, #47, #49, #52 | H1 | Offline `test_specialist_isolation.py` (timeout, budget, provenance, restart guard, outage) |
+| ☐ | DEC-21 | Personal use first, reproducible demo and evidence for future users (vision, MVP) | 7 | #2, #73, #77, #83 | H2, H3 | Offline demo passes (`test_step7_offline_demo.py`); voluntary trial pending |
+| ☐ | DEC-22 | SQLite FTS5 only if keyword search is needed (ADR-003) | 6A, conditional | #23, #41 | D4 | Deferred (not needed yet) |
 
 Keep conditional features marked **deferred** with the reason until activated. Record synthetic and real-provider results separately. The first UI implementation, notification destination, model vendors, preset names and repository licensing remain open. Revisit Code Mode only if tool selection or context cost becomes a measured problem.
 

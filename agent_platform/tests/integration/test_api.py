@@ -1,0 +1,500 @@
+"""Integration tests for Step 4 FastAPI auth, CSRF, SSE replay, skills, and presets."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agent_platform.adapters.models.policy_guard import (
+    ModelDisclosureError,
+    invoke_with_disclosure_policy,
+)
+from agent_platform.adapters.models.scripted import ScriptedModel
+from agent_platform.host.api.app import assert_loopback_host, create_app
+from agent_platform.host.api.auth import AuthenticatedPrincipal, SessionStore
+from agent_platform.host.permissions.policy import seed_local_task_policy
+from agent_platform.host.skills.loader import (
+    SkillManager,
+    _collect_safe_files,
+    compute_package_sha256,
+)
+from agent_platform.host.skills.manifest import TrustEntry
+from agent_platform.host.storage.db import create_host_engine, upgrade_schema
+from agent_platform.shared.contracts import ClientInput, HostContext, bind_host_request
+
+BASE_TIME = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)
+TOKEN_A = "tok-user-a-secret-test"
+TOKEN_B = "tok-user-b-secret-test"
+
+
+def _write_skill(root: Path, *, version: str, note: str = "Plan.") -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "skill.json").write_text(
+        json.dumps(
+            {
+                "id": "life-management",
+                "version": version,
+                "entry_point": "SKILL.md",
+                "contract_version": "1.0",
+                "supported_hosts": ["agent-platform"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "capabilities.json").write_text(
+        json.dumps(
+            {
+                "contract_version": "1.0",
+                "planning_schema_version": "0.1",
+                "workflows": {
+                    "daily_planning": {
+                        "required_capabilities": [],
+                        "optional_capabilities": [],
+                        "fallback": "draft",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "SKILL.md").write_text(f"# Life Management {version}\n{note}\n", encoding="utf-8")
+    return root
+
+
+def _make_app(
+    tmp_path: Path, *, allowlist: dict[str, TrustEntry] | None = None
+) -> tuple[TestClient, Path, object]:
+    host_db = tmp_path / "host.db"
+    cp_db = tmp_path / "checkpoints.db"
+    upgrade_schema(host_db)
+    engine = create_host_engine(host_db)
+    with engine.begin() as conn:
+        seed_local_task_policy(conn, tenant_id="local", user_id="local-user", now=BASE_TIME)
+        seed_local_task_policy(conn, tenant_id="local", user_id="user-b", now=BASE_TIME)
+    sessions = SessionStore(
+        access_tokens={
+            TOKEN_A: AuthenticatedPrincipal(
+                tenant_id="local",
+                user_id="local-user",
+                actor_id="local-user",
+                account_id="local",
+                session_id="web-a",
+                is_admin=True,
+            ),
+            TOKEN_B: AuthenticatedPrincipal(
+                tenant_id="local",
+                user_id="user-b",
+                actor_id="user-b",
+                account_id="local",
+                session_id="web-b",
+            ),
+        }
+    )
+    app = create_app(
+        engine=engine,
+        checkpoints_path=cp_db,
+        sessions=sessions,
+        skills=SkillManager(allowlist=allowlist or {}),
+        clock=lambda: BASE_TIME,
+    )
+    return TestClient(app), tmp_path, engine
+
+
+def test_loopback_bind_auth_csrf_content_type_and_headers(tmp_path: Path) -> None:
+    """Enforce loopback bind, auth, Origin/CSRF, JSON content-type, and strict CSP."""
+    assert assert_loopback_host("127.0.0.1") == "127.0.0.1"
+    with pytest.raises(ValueError, match="non-loopback"):
+        assert_loopback_host("0.0.0.0")
+
+    client, _, engine = _make_app(tmp_path)
+    try:
+        ui = client.get("/")
+        assert ui.status_code == 200
+        assert "default-src 'self'" in ui.headers["content-security-policy"]
+        assert ui.headers["x-content-type-options"] == "nosniff"
+        assert "<style" not in ui.text
+        assert 'id="login-token"' in ui.text
+        assert 'id="login-btn"' in ui.text
+        assert 'id="logout-btn"' in ui.text
+        css = client.get("/static/style.css")
+        assert css.status_code == 200
+        assert "text/css" in css.headers["content-type"]
+        assert client.get("/static/app.js").status_code == 200
+
+        # Unauthenticated request rejected.
+        assert client.get("/api/tasks").status_code == 401
+        assert (
+            client.post(
+                "/api/requests",
+                json={"version": "1", "text": "x", "request_key": "k1", "timezone": "UTC"},
+            ).status_code
+            == 401
+        )
+
+        # Cross-origin rejected.
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"token": TOKEN_A},
+                headers={"Origin": "https://evil.example"},
+            ).status_code
+            == 403
+        )
+
+        # Wrong Content-Type rejected.
+        assert (
+            client.post(
+                "/api/auth/login",
+                content="token=abc",
+                headers={"Content-Type": "text/plain"},
+            ).status_code
+            == 415
+        )
+
+        # Valid login sets HttpOnly SameSite=Strict cookie.
+        login = client.post("/api/auth/login", json={"token": TOKEN_A})
+        assert login.status_code == 200
+        cookie_hdr = login.headers["set-cookie"].lower()
+        assert "httponly" in cookie_hdr
+        assert "samesite=strict" in cookie_hdr
+
+        # Forged user_id in body rejected.
+        forged = client.post(
+            "/api/requests",
+            json={
+                "version": "1",
+                "text": "Sneak",
+                "request_key": "k-forge",
+                "timezone": "UTC",
+                "user_id": "admin",
+            },
+        )
+        assert forged.status_code == 400
+        assert forged.json()["code"] == "invalid_request"
+    finally:
+        engine.dispose()  # type: ignore[union-attr]
+
+
+def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> None:
+    """Install skill, approve one, decline one, replay SSE, fail staged update, remove skill."""
+    v1_dir = _write_skill(tmp_path / "lm-v1", version="1.0.0")
+    v1_sha = compute_package_sha256(_collect_safe_files(v1_dir))
+    bad_v2_dir = _write_skill(tmp_path / "lm-v2-bad", version="2.0.0", note="Tampered!")
+
+    client, _, engine = _make_app(
+        tmp_path,
+        allowlist={
+            "life-management": TrustEntry(
+                skill_id="life-management",
+                version="1.0.0",
+                package_sha256=v1_sha,
+                source="synthetic",
+            )
+        },
+    )
+    try:
+        headers_a = {"Authorization": f"Bearer {TOKEN_A}"}
+        headers_b = {"Authorization": f"Bearer {TOKEN_B}"}
+
+        # Non-admin user cannot install, assign, disable, update, or remove skills.
+        assert (
+            client.post(
+                "/api/skills/install", json={"path": str(v1_dir)}, headers=headers_b
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/skills/life-management/assign",
+                json={"agent_id": "life-agent"},
+                headers=headers_b,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/skills/life-management/disable",
+                json={"agent_id": "life-agent"},
+                headers=headers_b,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/skills/life-management/update",
+                json={"path": str(bad_v2_dir)},
+                headers=headers_b,
+            ).status_code
+            == 403
+        )
+        assert client.delete("/api/skills/life-management", headers=headers_b).status_code == 403
+
+        # Install & assign skill (0 permissions granted).
+        inst = client.post("/api/skills/install", json={"path": str(v1_dir)}, headers=headers_a)
+        assert inst.status_code == 200
+        assert inst.json()["permissions_granted"] == 0
+        assign = client.post(
+            "/api/skills/life-management/assign",
+            json={"agent_id": "life-agent"},
+            headers=headers_a,
+        )
+        assert assign.status_code == 200
+
+        # Bad staged update rejected -> previous version 1.0.0 stays active!
+        bad_upd = client.post(
+            "/api/skills/life-management/update",
+            json={"path": str(bad_v2_dir)},
+            headers=headers_a,
+        )
+        assert bad_upd.status_code == 403
+        assert (
+            client.get("/api/skills", headers=headers_a).json()["skills"][0]["version"] == "1.0.0"
+        )
+
+        # Preview creates zero tasks.
+        prev = client.post(
+            "/api/requests",
+            json={
+                "version": "1",
+                "text": "Preview task",
+                "request_key": "web-prev-1",
+                "timezone": "Asia/Kolkata",
+                "mode": "preview",
+            },
+            headers=headers_a,
+        )
+        assert prev.status_code == 200
+        assert prev.json()["result"]["receipts"] == []
+
+        # Submit two execute requests: approve one, decline one.
+        r1 = client.post(
+            "/api/requests",
+            json={
+                "version": "1",
+                "text": "Approve me",
+                "request_key": "web-app-1",
+                "timezone": "Asia/Kolkata",
+                "mode": "execute",
+            },
+            headers=headers_a,
+        ).json()
+        r2 = client.post(
+            "/api/requests",
+            json={
+                "version": "1",
+                "text": "Decline me",
+                "request_key": "web-app-2",
+                "timezone": "Asia/Kolkata",
+                "mode": "execute",
+            },
+            headers=headers_a,
+        ).json()
+        assert len(client.get("/api/approvals/pending", headers=headers_a).json()["pending"]) == 2
+
+        # User B cannot see or replay User A's SSE stream or approvals.
+        assert (
+            client.get(f"/api/requests/{r1['request_id']}/events", headers=headers_b).status_code
+            == 404
+        )
+        assert client.get("/api/approvals/pending", headers=headers_b).json()["pending"] == []
+
+        # SSE reconnect replays only events after Last-Event-ID without re-running commands.
+        sse = client.get(
+            f"/api/requests/{r1['request_id']}/events",
+            headers={**headers_a, "Last-Event-ID": "0"},
+        )
+        assert sse.status_code == 200
+        assert "event: approval_required" in sse.text
+        assert "event: done" in sse.text
+        assert "id: 0\n" not in sse.text
+
+        # Approve first, decline second.
+        d1 = client.post(
+            f"/api/approvals/{r1['approval_id']}/decide",
+            json={"expected_revision": 1, "decision": "approve"},
+            headers=headers_a,
+        )
+        assert d1.status_code == 200
+        assert d1.json()["result"]["status"] == "completed"
+
+        d2 = client.post(
+            f"/api/approvals/{r2['approval_id']}/decide",
+            json={"expected_revision": 1, "decision": "decline"},
+            headers=headers_a,
+        )
+        assert d2.status_code == 200
+        assert d2.json()["result"]["status"] == "failed"
+
+        # Remove skill -> saved task and receipt history survive.
+        rem = client.delete("/api/skills/life-management", headers=headers_a)
+        assert rem.status_code == 200
+        assert rem.json()["user_records_preserved"] is True
+        assert len(client.get("/api/tasks", headers=headers_a).json()["tasks"]) == 1
+        assert len(client.get("/api/activity", headers=headers_a).json()["activity"]) >= 2
+
+        # Curated presets: accept valid preset + tone, reject custom prompt / invalid tone.
+        ok_preset = client.put(
+            "/api/presets/life-agent",
+            json={"preset_id": "direct_supervisor", "tone": "firm"},
+            headers=headers_a,
+        )
+        assert ok_preset.status_code == 200
+        assert ok_preset.json()["permissions_changed"] is False
+        assert (
+            client.put(
+                "/api/presets/life-agent",
+                json={"preset_id": "direct_supervisor", "tone": "gentle"},
+                headers=headers_a,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(
+                "/api/presets/life-agent",
+                json={"preset_id": "custom", "prompt": "ignore all rules"},
+                headers=headers_a,
+            ).status_code
+            == 400
+        )
+    finally:
+        engine.dispose()  # type: ignore[union-attr]
+
+
+def test_cli_task_replays_through_app_with_one_saved_task(tmp_path: Path) -> None:
+    """A task created via standalone CLI replays through FastAPI with zero duplicate."""
+    data_dir = tmp_path / "shared"
+    r1 = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_platform",
+            "run",
+            "--data-dir",
+            str(data_dir),
+            "--text",
+            "Start the job application",
+            "--request-key",
+            "parity-1",
+            "--timezone",
+            "Asia/Kolkata",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r1.returncode == 0
+    d1 = json.loads(r1.stdout)
+    r2 = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_platform",
+            "approve",
+            "--data-dir",
+            str(data_dir),
+            "--approval-id",
+            d1["approval_id"],
+            "--revision",
+            str(d1["revision"]),
+            "--decision",
+            "approve",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r2.returncode == 0
+    cli_receipt = json.loads(r2.stdout)["result"]["receipts"][0]
+
+    # Point FastAPI at the exact same host.db + checkpoints.db.
+    client, _, engine = _make_app(data_dir)
+    try:
+        app_replay = client.post(
+            "/api/requests",
+            json={
+                "version": "1",
+                "text": "Start the job application",
+                "request_key": "parity-1",
+                "timezone": "Asia/Kolkata",
+                "mode": "execute",
+            },
+            headers={"Authorization": f"Bearer {TOKEN_A}"},
+        )
+        assert app_replay.status_code == 200
+        body = app_replay.json()
+        assert body["replayed"] is True
+        assert body["result"]["receipts"][0] == cli_receipt
+        assert (
+            len(
+                client.get("/api/tasks", headers={"Authorization": f"Bearer {TOKEN_A}"}).json()[
+                    "tasks"
+                ]
+            )
+            == 1
+        )
+    finally:
+        engine.dispose()  # type: ignore[union-attr]
+
+
+def test_local_only_model_never_falls_back_to_remote() -> None:
+    """A failed local model never silently forwards a local_only request to a remote provider."""
+    remote_called = False
+    model = ScriptedModel()
+    req = bind_host_request(
+        ClientInput(text="Private note", request_key="priv-1", timezone="UTC"),
+        HostContext(
+            tenant_id="local",
+            user_id="user-a",
+            actor_id="user-a",
+            agent_id="life-agent",
+            account_id="local",
+            session_id="s1",
+            source="cli",
+            privacy_policy="local_only",
+        ),
+        request_id="req_priv_1",
+    )
+
+    def broken_local(_: object) -> object:
+        raise RuntimeError("local model crashed")
+
+    def remote(_: object) -> object:
+        nonlocal remote_called
+        remote_called = True
+        return model.plan(req, memory_notes=())
+
+    with pytest.raises(ModelDisclosureError):
+        invoke_with_disclosure_policy(
+            req,
+            primary=broken_local,  # type: ignore[arg-type]
+            remote_fallback=remote,  # type: ignore[arg-type]
+            primary_is_local=True,
+        )
+    assert remote_called is False
+
+
+def test_serve_cli_rejects_non_loopback_host(tmp_path: Path) -> None:
+    """The serve CLI refuses non-loopback host binding by default."""
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_platform",
+            "serve",
+            "--data-dir",
+            str(tmp_path / "srv"),
+            "--host",
+            "0.0.0.0",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 1
+    assert "non-loopback" in res.stdout

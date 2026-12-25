@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent Platform — Life Agent</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <header>
+      <strong>Life Agent</strong>
+      <span class="muted">Local host (127.0.0.1)</span>
+      <select id="preset" aria-label="Agent preset"></select>
+      <span class="spacer"></span>
+      <div class="auth-controls">
+        <input
+          id="login-token"
+          type="password"
+          placeholder="Access token"
+          autocomplete="off"
+          aria-label="Access token"
+        />
+        <button id="login-btn" class="primary" type="button">Sign in</button>
+        <button id="logout-btn" class="hidden" type="button">Sign out</button>
+      </div>
+    </header>
+    <main>
+      <section>
+        <h2>Chat &amp; Preview</h2>
+        <div class="row">
+          <input id="task-text" placeholder="Start the job application" />
+          <input id="req-key" placeholder="request-key (optional)" />
+          <select id="mode" aria-label="Request mode">
+            <option value="preview">preview</option>
+            <option value="execute">execute</option>
+          </select>
+          <button id="send-btn" class="primary" type="button">Send</button>
+        </div>
+        <div id="status" class="status-box">Enter your access token above to sign in.</div>
+        <h2 class="spaced">Tasks</h2>
+        <div id="tasks"></div>
+      </section>
+      <section>
+        <h2>Needs You (Pending Approvals)</h2>
+        <div id="approvals"></div>
+        <h2 class="spaced">Activity &amp; Receipts</h2>
+        <div id="activity"></div>
+        <h2 class="spaced">Skills Library</h2>
+        <div id="skills"></div>
+      </section>
+    </main>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

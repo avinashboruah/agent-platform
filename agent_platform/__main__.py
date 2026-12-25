@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import secrets
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -82,6 +84,44 @@ def build_parser() -> argparse.ArgumentParser:
         help="List saved local tasks for the standalone user.",
     )
     tasks_parser.add_argument("--data-dir", required=True, type=Path, help="Local state directory.")
+
+    serve_parser = subparsers.add_parser(
+        "serve",
+        help="Start the local loopback-only FastAPI host and web UI.",
+    )
+    serve_parser.add_argument("--data-dir", required=True, type=Path, help="Local state directory.")
+    serve_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Loopback host to bind (default: 127.0.0.1).",
+    )
+    serve_parser.add_argument(
+        "--port",
+        default=8000,
+        type=int,
+        help="Port to bind (default: 8000).",
+    )
+    serve_parser.add_argument(
+        "--token-env",
+        default="AGENT_PLATFORM_ACCESS_TOKEN",
+        help="Environment variable containing the login token (generated if unset).",
+    )
+    serve_parser.add_argument(
+        "--provider",
+        choices=["auto", "scripted", "google"],
+        default="auto",
+        help="Task model provider (default: auto).",
+    )
+    serve_parser.add_argument(
+        "--model",
+        default=None,
+        help="Optional model name override (defaults to GEMINI_MODEL or gemini-3.5-flash-lite).",
+    )
+    serve_parser.add_argument(
+        "--allow-cloud",
+        action="store_true",
+        help="Explicitly allow sending web requests to a configured cloud LLM provider.",
+    )
     return parser
 
 
@@ -211,6 +251,115 @@ def _handle_tasks(args: argparse.Namespace) -> int:
         engine.dispose()
 
 
+def _handle_serve(args: argparse.Namespace) -> int:
+    from typing import Literal
+
+    import uvicorn
+
+    from agent_platform.adapters.models.google_genai import (
+        DEFAULT_GEMINI_MODEL,
+        GoogleGenAIModel,
+        ModelProviderError,
+    )
+    from agent_platform.agents.life_agent.agent import TaskModel
+    from agent_platform.host.api.app import assert_loopback_host, create_app
+    from agent_platform.host.api.auth import AuthenticatedPrincipal, SessionStore
+    from agent_platform.host.config import load_dotenv_file
+
+    load_dotenv_file(Path(".env"))
+
+    try:
+        host = assert_loopback_host(args.host)
+    except ValueError as exc:
+        print(str(exc))
+        return 1
+
+    allow_cloud = bool(
+        args.allow_cloud
+        or os.environ.get("AGENT_PLATFORM_ALLOW_CLOUD", "").strip().lower() in {"1", "true", "yes"}
+    )
+    has_google_key = bool(os.environ.get("GOOGLE_API_KEY", "").strip())
+    model_name = args.model or os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+    selected_model: TaskModel | None = None
+    privacy_policy: Literal["local_only", "cloud_allowed"] = "local_only"
+
+    if args.provider == "google" or (args.provider == "auto" and has_google_key and allow_cloud):
+        if not allow_cloud:
+            print("Refusing cloud provider without --allow-cloud or AGENT_PLATFORM_ALLOW_CLOUD=1.")
+            return 1
+        try:
+            selected_model = GoogleGenAIModel(model_name=model_name)
+        except ModelProviderError as exc:
+            print(str(exc))
+            return 1
+        privacy_policy = "cloud_allowed"
+        print(f"Task model: Google Gemini ({model_name}) [cloud_allowed]", flush=True)
+    elif args.provider == "auto" and has_google_key and not allow_cloud:
+        print(
+            "GOOGLE_API_KEY detected, staying offline (local_only). "
+            "Pass --allow-cloud or set AGENT_PLATFORM_ALLOW_CLOUD=1 to enable Gemini.",
+            flush=True,
+        )
+    else:
+        print("Task model: scripted offline mode [local_only]", flush=True)
+
+    env_token = (
+        os.environ.get(args.token_env, "").strip()
+        or os.environ.get("AGENT_PLATFORM_TOKEN", "").strip()
+    )
+    token = env_token or secrets.token_urlsafe(24)
+
+    is_new_db = not (args.data_dir / "host.db").exists()
+    host_db, checkpoints_db = _prepare_local_storage(args.data_dir)
+    engine = create_host_engine(host_db)
+    context = build_local_context()
+    try:
+        if is_new_db:
+            with engine.begin() as conn:
+                seed_local_task_policy(
+                    conn,
+                    tenant_id=context.tenant_id,
+                    user_id=context.user_id,
+                    agent_id=context.agent_id,
+                    account_id=context.account_id,
+                    now=datetime.now(UTC),
+                )
+        sessions = SessionStore(
+            access_tokens={
+                token: AuthenticatedPrincipal(
+                    tenant_id=context.tenant_id,
+                    user_id=context.user_id,
+                    actor_id=context.actor_id,
+                    account_id=context.account_id,
+                    session_id="web-local",
+                    is_admin=True,
+                )
+            }
+        )
+        allowed_origins = frozenset(
+            {
+                f"http://127.0.0.1:{args.port}",
+                f"http://localhost:{args.port}",
+            }
+        )
+        app = create_app(
+            engine=engine,
+            checkpoints_path=checkpoints_db,
+            sessions=sessions,
+            allowed_origins=allowed_origins,
+            model=selected_model,
+            privacy_policy=privacy_policy,
+        )
+        url_host = f"[{host}]" if ":" in host else host
+        print(f"Life Agent UI: http://{url_host}:{args.port}", flush=True)
+        if not env_token:
+            print(f"Access token (paste in UI login box): {token}", flush=True)
+        uvicorn.run(app, host=host, port=args.port)
+        return 0
+    finally:
+        engine.dispose()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return a process exit code."""
     parser = build_parser()
@@ -234,6 +383,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _handle_approve(args)
     if args.command == "tasks":
         return _handle_tasks(args)
+    if args.command == "serve":
+        return _handle_serve(args)
     parser.print_help()
     return 0
 

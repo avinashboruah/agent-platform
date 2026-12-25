@@ -245,11 +245,18 @@ def run_life_agent_request(
             "mode": request.mode,
             "timezone": request.timezone,
             "text": request.text,
+            "privacy_policy": request.privacy_policy,
             "unresolved": [],
         }
         output = graph.invoke(initial_state, config=config)
         if "__interrupt__" in output:
             proposal = ProposedAction.model_validate_json(output["proposal_json"])
+            model_reply = output.get("reply")
+            pending_reply = (
+                f"{model_reply} (Approval required before saving.)"
+                if isinstance(model_reply, str) and model_reply.strip()
+                else f"Approval required before saving '{request.text}'."
+            )
             return RunOutcome(
                 result=AgentResult(
                     request_id=request.request_id,
@@ -257,7 +264,7 @@ def run_life_agent_request(
                     proposals=(proposal,),
                     receipts=(),
                     unresolved=("Awaiting explicit user approval.",),
-                    reply=f"Approval required before saving '{request.text}'.",
+                    reply=pending_reply,
                 ),
                 thread_id=thread_id,
                 approval_id=output.get("approval_id"),

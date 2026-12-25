@@ -38,6 +38,7 @@ class _LifeAgentInput(TypedDict):
     mode: str
     timezone: str
     text: str
+    privacy_policy: str
 
 
 class LifeAgentState(_LifeAgentInput, total=False):
@@ -74,7 +75,9 @@ def _state_to_request(state: LifeAgentState) -> HostRequest:
         request_key=state["request_key"],
         timezone=state["timezone"],
         text=state["text"],
-        privacy_policy="local_only",
+        privacy_policy=(
+            "cloud_allowed" if state.get("privacy_policy") == "cloud_allowed" else "local_only"
+        ),
     )
 
 
@@ -198,9 +201,15 @@ def build_life_agent_graph(
         raw_receipt = state.get("receipt_json")
         if raw_receipt is None:
             if state["mode"] == "preview":
+                base_reply = state.get("reply")
+                preview_reply = (
+                    f"{base_reply} (Preview only — no task was saved.)"
+                    if base_reply
+                    else f"Preview created for '{state['text']}'. No task was saved."
+                )
                 return {
                     "status": "completed",
-                    "reply": f"Preview created for '{state['text']}'. No task was saved.",
+                    "reply": preview_reply,
                     "unresolved": [],
                 }
             return {
