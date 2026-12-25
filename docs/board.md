@@ -6,9 +6,11 @@
 
 | Backlog | Ready | In discussion | Researching | Decision pending | In progress | Review | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Remaining open issues](#issue-register) | — | — | — | — | — | [#1](https://github.com/avinashboruah/agent-platform/issues/1) [Vision](01-foundation/vision.md) | [Closed issues](https://github.com/avinashboruah/agent-platform/issues/?q=is%3Aissue+is%3Aclosed) |
+| [Remaining open issues](#issue-register) | [#3](https://github.com/avinashboruah/agent-platform/issues/3) | — | — | — | [#36](https://github.com/avinashboruah/agent-platform/issues/36) | [#2](https://github.com/avinashboruah/agent-platform/issues/2) [#6](https://github.com/avinashboruah/agent-platform/issues/6) [#8](https://github.com/avinashboruah/agent-platform/issues/8) | [Closed issues](https://github.com/avinashboruah/agent-platform/issues/?q=is%3Aissue+is%3Aclosed) |
 
 Move issue links between columns as work changes. Open issues outside the active columns are in the backlog. GitHub tracks closed work. This board is maintained in Markdown.
+
+The [vision](01-foundation/vision.md) is accepted. Review the [purpose](01-foundation/purpose.md), [MVP](01-foundation/mvp.md) and [architecture](02-architecture/system-architecture.md). The [runtime](decisions/ADR-001-runtime-and-speech.md) and [memory](decisions/ADR-002-mem0.md) decisions still need prototype evidence. Start with synthetic data.
 
 ## First prototype sequence
 
@@ -17,7 +19,7 @@ Move issue links between columns as work changes. Open issues outside the active
 | Define the problem and first demo | [#1](https://github.com/avinashboruah/agent-platform/issues/1) → [#2](https://github.com/avinashboruah/agent-platform/issues/2) → [#3](https://github.com/avinashboruah/agent-platform/issues/3) → [#4](https://github.com/avinashboruah/agent-platform/issues/4) → [#5](https://github.com/avinashboruah/agent-platform/issues/5) → [#6](https://github.com/avinashboruah/agent-platform/issues/6) |
 | Agree on the standalone and host interfaces | [#8](https://github.com/avinashboruah/agent-platform/issues/8) → [#11](https://github.com/avinashboruah/agent-platform/issues/11) → [#12](https://github.com/avinashboruah/agent-platform/issues/12) |
 | Plan memory and routing | [#36](https://github.com/avinashboruah/agent-platform/issues/36) → [#45](https://github.com/avinashboruah/agent-platform/issues/45) |
-| Shortlist the harness and evaluate frameworks | [#17](https://github.com/avinashboruah/agent-platform/issues/17) → [#18](https://github.com/avinashboruah/agent-platform/issues/18) → [#19](https://github.com/avinashboruah/agent-platform/issues/19) |
+| Validate LangGraph and evaluate optional adapters | [#17](https://github.com/avinashboruah/agent-platform/issues/17) → [#18](https://github.com/avinashboruah/agent-platform/issues/18) → [#19](https://github.com/avinashboruah/agent-platform/issues/19) |
 | Define permission boundaries | [#53](https://github.com/avinashboruah/agent-platform/issues/53) → [#54](https://github.com/avinashboruah/agent-platform/issues/54) → [#55](https://github.com/avinashboruah/agent-platform/issues/55) |
 | Test the design with one agent and a test double | [#83](https://github.com/avinashboruah/agent-platform/issues/83) |
 

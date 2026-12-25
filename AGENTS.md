@@ -1,6 +1,6 @@
 # Working as an AI contributor
 
-These instructions apply across Agent Platform. Read applicable package instructions for local conventions. The platform is in planning. No harness, orchestration framework or model provider has been selected.
+These instructions apply across Agent Platform. Read applicable package instructions for local conventions. The platform is in planning. LangGraph runs task workflows. LiveKit carries native speech-to-speech sessions. See [ADR-001](docs/decisions/ADR-001-runtime-and-speech.md). Use [Mem0](docs/decisions/ADR-002-mem0.md) behind the host memory interface. Specific model providers remain open.
 
 ## Start every task
 
