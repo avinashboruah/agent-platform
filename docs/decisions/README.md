@@ -11,3 +11,4 @@ Use an ADR when a choice affects multiple packages, data ownership, public contr
 | --- | --- | --- |
 | [ADR-001 — LangGraph, speech and host authority](ADR-001-runtime-and-speech.md) | Accepted | [#17](https://github.com/avinashboruah/agent-platform/issues/17), [#84](https://github.com/avinashboruah/agent-platform/issues/84) |
 | [ADR-002 — Mem0 for long-term AI memory](ADR-002-mem0.md) | Accepted | [#36](https://github.com/avinashboruah/agent-platform/issues/36), [#38](https://github.com/avinashboruah/agent-platform/issues/38), [#41](https://github.com/avinashboruah/agent-platform/issues/41) |
+| [ADR-003 — Infrastructure libraries and host control](ADR-003-infrastructure.md) | Accepted | [#8](https://github.com/avinashboruah/agent-platform/issues/8), [#19](https://github.com/avinashboruah/agent-platform/issues/19), [#23](https://github.com/avinashboruah/agent-platform/issues/23), [#69](https://github.com/avinashboruah/agent-platform/issues/69) |

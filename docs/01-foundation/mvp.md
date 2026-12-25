@@ -31,8 +31,9 @@ The point is to reduce the work of managing a day. In user trials, compare time 
 | Skills | Optional, installable and assignable. Life Management is the first real package. |
 | Communication | LiveKit replaces Kiku for real-time media. Text must work without a call. Native speech-to-speech handles conversation. Delegate work to LangGraph through the host. |
 | State | The host owns persistent records, permissions and jobs. Each action has one executor. |
-| Proposed starting stack | Local Python process, SQLite, a small browser UI and a persistent worker. Validate these choices in the first build. |
-| Undecided | Exact model and voice providers, UI framework, optional LangChain adapters, MCP bindings and long-term distribution. |
+| Starting stack | Python, Pydantic v2, SQLite, SQLAlchemy Core, Alembic and pytest. Introduce FastAPI with the UI. |
+| [Infrastructure](../decisions/ADR-003-infrastructure.md) | Add LangChain Chat Models with the first real task model, APScheduler with the worker and Apprise with external delivery. Use keyring for credentials and the official MCP Python SDK for MCP connections. |
+| Undecided | Exact model and voice providers, UI framework, specific MCP servers, first notification channel and long-term distribution. |
 
 Use one codebase for the initial host. Keep the skill separately installable. Avoid splitting every component into a network service. A local module can own a responsibility.
 
@@ -151,7 +152,7 @@ Each step ends with a working check. Keep a failing example when a check fails.
 | --- | --- | --- |
 | 1 | Local CLI, one LangGraph Life Agent, scripted model, local task tool and operation log | Capture and retrieve a task after restart. Deny a write and show no record was created. |
 | 2 | Skill loader, reference adapters and the LangGraph adapter | Load the real beta, run the first demo as a draft and repeat it without calendar access. |
-| 3 | Persistent worker and notification test adapter | A reminder survives closing the session. A replay produces no duplicate delivery. |
+| 3 | One APScheduler worker and a fake notification adapter | A reminder survives closing the session. A replay produces no duplicate delivery. |
 | 4 | Minimal frontend with chat, Skills Library, approval prompt and activity history | Install, assign, approve, disable and repeat the basic task from the UI. |
 | 5 | LiveKit test room, interchangeable runtime adapters and the benchmark below | Interrupt speech, disconnect and resume through text. Verify host ownership of effects across replay. |
 | 6 | Dummy second agent, shared test memory and tool registration | Register a tool dynamically. Fail the specialist. Life Agent still works and private state remains isolated. |
@@ -172,7 +173,7 @@ The harness is the code that runs a model, accepts its tool requests and returns
 | C. External harness such as [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview) | The external harness, with LiveKit handling media | Do skill loading, context management and delegation justify the extra dependencies? Can we restrict built-in tools? |
 | D. Explicit [LangGraph workflow](https://docs.langchain.com/oss/python/langgraph/overview) | LangGraph coordinates task steps and pauses for host-owned approvals | Does checkpoint recovery improve difficult cases enough to justify a graph? Compare with direct routing. |
 
-Evaluate [LiveKit's LangChain integration](https://docs.livekit.io/agents/models/llm/langchain/) where useful. Test LangChain model and tool adapters against direct SDK bindings. List dependencies already included by a harness. Avoid adding a second agent loop or scheduler for the same operation. MCP is a connector option when it simplifies a real integration.
+Evaluate [LiveKit's LangChain integration](https://docs.livekit.io/agents/models/llm/langchain/) where useful. Validate the selected LangChain Chat Models adapter against a direct SDK baseline. Keep tool execution in the host. List dependencies already included by a harness. Avoid adding a second agent loop or scheduler for the same operation. MCP is a connector option when it simplifies a real integration.
 
 ### Pass conditions
 

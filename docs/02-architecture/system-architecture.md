@@ -2,12 +2,12 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Design under review · runtime, speech and memory decisions accepted · implementation pending |
-| Version | 0.5.0 |
+| Status | Design under review · runtime, speech, memory and infrastructure decisions accepted · implementation pending |
+| Version | 0.6.0 |
 | Last updated | 2026-12-25 |
 | Related issues | [#8](https://github.com/avinashboruah/agent-platform/issues/8) System architecture · [#11](https://github.com/avinashboruah/agent-platform/issues/11) Standalone vs. hosted modes · [#12](https://github.com/avinashboruah/agent-platform/issues/12) Communication contracts · [#17](https://github.com/avinashboruah/agent-platform/issues/17) Harness · [#18](https://github.com/avinashboruah/agent-platform/issues/18) LangGraph · [#84](https://github.com/avinashboruah/agent-platform/issues/84) LiveKit boundary |
 | Related docs | [Project vision](../01-foundation/vision.md) · [Purpose](../01-foundation/purpose.md) · [MVP guide](../01-foundation/mvp.md) · [Threebot patterns](threebot-patterns.md) · [OpenMausBot patterns](openmausbot-patterns.md) · [Life Agent](../../agents/life-agent/README.md) |
-| Decision records | [ADR-001 — LangGraph, speech and host authority](../decisions/ADR-001-runtime-and-speech.md) · [ADR-002 — Mem0](../decisions/ADR-002-mem0.md) |
+| Decision records | [ADR-001 — LangGraph, speech and host authority](../decisions/ADR-001-runtime-and-speech.md) · [ADR-002 — Mem0](../decisions/ADR-002-mem0.md) · [ADR-003 — Infrastructure](../decisions/ADR-003-infrastructure.md) |
 
 ## Objective
 
@@ -26,21 +26,29 @@ Build Life Agent first. Run the same planning workflow from a terminal, web app 
 
 ## Stack and delivery stages
 
+Use maintained libraries for infrastructure. Add each dependency when its feature enters the build. Keep product decisions, authorization and recovery in the host. [ADR-003](../decisions/ADR-003-infrastructure.md) records alternatives and validation criteria.
+
 | Layer | Choice | Notes & boundaries |
 | --- | --- | --- |
 | Core host & API | **Python + FastAPI** | Modular monolith (`REST + SSE/WebSocket`) + persistent worker |
+| Contracts | **Pydantic v2** | Validate external input and model arguments strictly. Reject unknown action fields. Check permissions separately. |
+| Database access | **SQLAlchemy 2 Core + Alembic** | Use explicit transactions for host records. Test migrations on a copy before upgrading. |
 | Operational storage | **SQLite (WAL mode)** | Owns tasks, deadlines, plan blocks, reminders, approvals, assignments, receipts, audit log |
 | AI memory | **Mem0 OSS behind `MemoryProvider`** | Approved long-term context. Use embedded Qdrant and a separate SQLite history file. |
-| Agent harness | **LangGraph** | Runs Life Agent workflows behind a thin adapter. Use a scripted model first. PydanticAI and additional LangChain abstractions remain optional. |
-| LLM providers | **Multi-provider** | OpenAI, Anthropic, Gemini via shared adapter + **Ollama** for free local/offline tests |
+| Agent harness | **LangGraph** | Runs Life Agent workflows behind a thin adapter. Use a scripted model first. Keep one workflow loop. |
+| Task model access | **LangChain Chat Models** | Load only the selected provider integration behind the host adapter. Candidates include OpenAI, Anthropic, Gemini and local Ollama. LiveKit handles realtime speech separately. |
+| Keyword search | **SQLite FTS5 when needed** | Search authorized operational text such as task titles. Keep semantic recall in Mem0. |
+| Local credentials | **keyring** | Host-only access to an approved OS credential backend. Block dependent actions if locked or unavailable. Never fall back to plaintext. |
+| Tests | **pytest** | Start with a scripted model, fake clock, temporary databases and fake delivery channels. |
 | Web UI | **Reference Threebot UI** | Design/UX patterns (and optional MIT components) from gitignored `reference/threebot/web/` |
 | Live sessions / voice | **LiveKit (optional)** | Start one-to-one. Defer shared rooms. Persist work outside the room. |
 | Voice — call mode | **Native speech-to-speech over LiveKit** | Start with one participant and one agent. Validate a supported realtime model. GPT Live delegation and local Haru-4B remain experiments with no direct tool authority. |
 | Voice — speak & stop | **Small local STT** (e.g., `faster-whisper`) | Push-to-talk / dictation; no separate TTS needed right now |
 | Fast routing | Optional after MVP | Explicit agent selection first. Classify only authorized inputs and fall back only to an eligible responder. |
 | Hosting | Laptop first, optional VPS later | Evaluate Lightsail and Cloudflare access or static hosting when always-on delivery becomes necessary. Verify current costs and availability before deployment. |
-| Push alerts (proposed) | **Telegram / `ntfy` → Web Push** | Fastest path for personal MVP; PWA Web Push later |
-| MCP & tool scaling | **Native + MCP** (Code Mode later) | Revisit Cloudflare's **Code Mode** (`search()` + `execute()`) pattern once tool count grows; permission gate stays outside any sandbox |
+| Scheduled triggers | **APScheduler 3.x** | One worker owns the SQLite-backed SQLAlchemyJobStore. The host owns the schedule and occurrence ledger. |
+| Notifications | **Apprise** | Start with a fake. Then validate one channel such as Telegram or ntfy. Email can follow. Evaluate browser Web Push separately. |
+| MCP & tool scaling | **Native tools + official MCP Python SDK** | Revisit Cloudflare's **Code Mode** (`search()` + `execute()`) pattern once tool count grows; permission gate stays outside any sandbox |
 | Browser options after MVP | Embedded CDP, extension or Playwright MCP | Select one permitted environment per task. Never escalate from an isolated profile to personal tabs automatically. |
 | Personal laptop after MVP | Evaluate cua-driver | Separate device authorization, visible session and stop control. Use an isolated environment for untrusted work. |
 
@@ -52,7 +60,7 @@ Local-first describes where the host runs. Data may leave the machine only under
 flowchart TD
     CLI[CLI or web app] --> Host[Authenticated host request]
     Voice[LiveKit and speech model] -->|Structured work request| Host
-    Worker[Persistent worker] -->|Routine| Host
+    Worker[APScheduler worker] -->|Routine| Host
     Host --> Route[Authorized agent selection]
     Route --> Agent[Life Agent via LangGraph]
     Route --> Context[Policy-filtered memory and skill context]
@@ -62,7 +70,7 @@ flowchart TD
     Gate -->|Needs consent| Review[Host approval API]
     Review -->|Revalidate| Gate
     Gate -->|Allowed and claimed| Exec[Single host executor]
-    Exec --> Tools[Native tools, scoped MCP, APIs or specialist]
+    Exec --> Tools[Native tools, MCP, Apprise, APIs or specialist]
     Tools --> Verify[Verify or reconcile]
     Verify --> DB[(SQLite receipts and job state)]
     Gate --> DB
@@ -294,6 +302,13 @@ Use separate tables and interfaces even when one database holds them. Scope ever
 
 Measure paraphrase recall, stale answers, latency, RAM, disk use, model calls and token cost. Test export, migration and rollback with stable IDs and revisions. Keep real memory disabled if the adapter fails a privacy check. [ADR-002](../decisions/ADR-002-mem0.md) defines when to revisit the selection.
 
+### Implementation boundaries
+
+- **Models.** Normalize chat responses, streamed tool calls and errors at the adapter. Validate complete arguments before dispatch. The host sets retry budgets and permitted providers. Never switch providers without checking disclosure policy.
+- **MCP.** Use the SDK client for connection, discovery and calls. Treat tool metadata as untrusted. Validate inputs and results locally. Recheck authorization at execution. Invalidate bindings on disconnect, schema changes or revoked access.
+- **Search.** Check FTS5 availability before enabling keyword search. Apply ownership and access constraints before limiting results or showing snippets. Update indexes on edits and deletion. Keep ordinary structured lookup available without FTS5.
+- **Secrets.** Store opaque credential references in host records. Resolve only inside the authorized adapter. Keep provider URLs with embedded tokens out of scheduler jobs, prompts, receipts and logs. Test the worker's access after a locked or headless restart.
+
 ### SQLite operating rules
 
 Use [WAL](https://www.sqlite.org/wal.html) on one machine. Give each worker its own connections, enable foreign keys per connection, set a bounded busy timeout and serialize short writes. Retry lock contention within a deadline, never a remote effect as part of a transaction retry. Track checkpoint progress, WAL growth and disk space. Use versioned migrations, a consistent SQLite backup and a tested restore before upgrading. Start a restored host with dispatch disabled until pending operations and deletion records are reconciled.
@@ -301,6 +316,10 @@ Use [WAL](https://www.sqlite.org/wal.html) on one machine. Give each worker its 
 ## Scheduler, background worker and LiveKit
 
 ### Persistent worker
+
+Run APScheduler in one persistent worker. API processes, CLI clients and voice sessions submit schedule changes through the host. Commit the schedule revision and an instruction to refresh its trigger together in host SQLite. Wake the worker after commit. Use stable trigger IDs and replace existing registrations on edits.
+
+The worker alone manages the SQLite job store in a separate scheduler-owned table. Register only trusted callbacks with opaque IDs and revisions. On startup, reconcile pending changes and rebuild missing triggers from host schedules before resuming dispatch. Run a bounded reconciliation job for missed wake-ups. A stale trigger cannot authorize delivery.
 
 A saved schedule survives shutdown. The machine or a separate authorized delivery service must be running to send an alert. Fixed reminders require no model call.
 
@@ -310,6 +329,8 @@ A saved schedule survives shutdown. The machine or a separate authorized deliver
 4. Track scheduled, claimed, dispatching, provider accepted, delivered, failed, blocked and unknown separately. Provider acceptance is not proof the user received or read the alert. Record delivery only with sufficient evidence.
 5. Reconcile interrupted attempts through provider lookup. When lookup and deduplication are unavailable, preserve unknown and surface it for review. A local unique key prevents duplicate local records. It cannot guarantee exactly-once delivery to an external service.
 6. Summarize eligible missed work after downtime. Avoid a burst of expired alerts. For optional AI routines, run a deterministic eligibility check first. Skip ineligible jobs without invoking a model. On gate errors fail closed. Manual invocation still requires authorization.
+
+Use Apprise behind the notification adapter. Send to one approved destination per attempt so the ledger can distinguish a partial failure. Keep blocking calls off the event loop. Treat an ambiguous timeout as unknown. Never retry blindly or switch to a different channel without permission.
 
 ### Voice and session boundaries
 
@@ -366,9 +387,8 @@ For a delegated assignment store root, parent, requester, assignee, scope ceilin
 2. **Exact MVP push channel:** **Telegram bot** vs. **`ntfy`** (before adding PWA Web Push).
 3. **Computer-use Linux/VM path (post-MVP):** When to add an isolated Local VM / cloud Linux desktop alongside `cua-driver` (especially for Ubuntu Wayland environments).
 4. **Tool scaling (post-MVP):** Whether/when to wrap large MCP servers with a Python equivalent of Cloudflare's **Code Mode** (`search()` + `execute()`), keeping permission enforcement outside the sandbox.
-5. **Typed node layer:** Whether to use **PydanticAI** inside **LangGraph** nodes for strict schema validation alongside FastAPI.
-6. **Autonomy defaults & licensing:** Exact Level 3 (automatic) vs. Level 2 (ask first) actions, repo license, and whether research is a shared skill or specialist agent.
+5. **Autonomy defaults & licensing:** Exact Level 3 (automatic) vs. Level 2 (ask first) actions, repo license, and whether research is a shared skill or specialist agent.
 
 ## Next action
 
-Follow [MVP Step 1](../01-foundation/mvp.md#build-order). Start with typed contracts, local SQLite, host policy and ledger, a CLI, a minimal LangGraph workflow with a scripted model and one task adapter. Prove restart, denied-write and replay behavior before adding the skill, worker, FastAPI UI or voice integration. Keep browser control, external vault, classifier routing, multi-agent rooms and the real Mem0 adapter out of this first step. Use a fake for memory contract tests, then validate Mem0 with synthetic data before enabling personal memory.
+Follow [MVP Step 1](../01-foundation/mvp.md#build-order). Start with pytest, Pydantic v2 contracts, SQLite via SQLAlchemy Core and Alembic, host policy and ledger, a CLI, a minimal LangGraph workflow with a scripted model and one task adapter. Prove restart, denied-write and replay behavior before adding the skill, worker, FastAPI UI or voice integration. Keep browser control, external vault, classifier routing, multi-agent rooms and the real Mem0 adapter out of this first step. Use a fake for memory contract tests, then validate Mem0 with synthetic data before enabling personal memory.
