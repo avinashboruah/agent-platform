@@ -21,7 +21,7 @@ Capture every high-value backend, security, memory, skill, and multi-agent patte
 | --- | --- | --- | --- | --- |
 | 1 | Reviewed drafts & idempotent approvals | `server/reviewed-actions.mts`, `shared/reviewed-actions.mts` | `host/approvals/` + `storage/` | MVP Step 1–4 |
 | 2 | Canonical skills sync & SHA-256 manifest | `server/bot-skills-sync.mts` | `host/skills/` | MVP Step 2–4 |
-| 3 | Encrypted Vault & domain-locked secret fill | `server/vault.mts` | `host/vault/` | Post-MVP / integrations |
+| 3 | Encrypted Vault & domain-locked secret fill | `server/vault.mts` | Reference only (`keyring` first per [ADR-003](../decisions/ADR-003-infrastructure.md)) | Deferred |
 | 4 | In-process MCP token broker | `server/mcp-token-broker.mts` | `host/security/tokens.py` | MVP Step 6 (MCP / specialists) |
 | 5 | Streaming secret masking & reveal tokens | `server/secret-mask.mts`, `shared/secret-mask.mts` | `host/security/masking.py` | MVP Step 4–5 (UI / LiveKit) |
 | 6 | Owner-locked memory, taint queue, snapshots & search | `server/memory.mts`, `server/memory-guard.mts`, `server/memory-search.mts`, `shared/memory-snapshot.mts` | `host/memory/` | MVP Step 2 & Step 6 |
@@ -170,6 +170,8 @@ CREATE INDEX IF NOT EXISTS idx_reviewed_actions_pending
 ---
 
 ## 3. Encrypted Vault & domain-locked secret fill
+
+> **Reference only (deferred per [ADR-003](../decisions/ADR-003-infrastructure.md)).** Use OS-backed `keyring` for credentials first. Revisit a custom `AES-256-GCM` vault only if key custody, rotation, and recovery requirements justify it.
 
 **Problem solved:** Stores logins, API tokens, and contact details encrypted at rest, and lets agents use credentials **without ever seeing plaintext passwords**.
 
@@ -428,13 +430,13 @@ Map directly to the [MVP build order](../01-foundation/mvp.md#build-order):
 
 | Step | Patterns to include | Minimum passing tests |
 | --- | --- | --- |
-| **Step 1** | #1 (core `reviewed_actions` table + CAS claim + refusal vs. unknown) | Double-`send` with same revision yields one write + one `409`; timeout leaves `unknown`; editing `failed` rotates `operation_id`; editing `send` body rejected. |
-| **Step 2** | #2 (canonical skills + SHA-256 manifest) + #6a–6c (snapshot, tombstones, `<!-- yours -->`) | User-edited projected copy reported `modified` and untouched; symlink/traversal rejected; automated writes cannot change owner-locked rows or revive deleted records. Deletion markers contain no text. |
-| **Step 3** | #8 (zero-token gate + fallback chains) | Gate exit non-zero skips at 0 tokens; gate timeout kills child tree and fails closed; secret split across `8 KB` cap masked cleanly; partial snapshot never deletes fallback chains. |
-| **Step 4** | #6d (taint queue) + #5 (basic log/UI masking) + UI badges | Web/email fact lands in `pending` (not confirmed memory) until Keep; `mailto:` link escapes headers; secret split across two streamed chunks never emits plaintext. |
+| **Step 1** | #1 (core CAS claim + refusal vs. unknown inside the single `operations` table) | Double-`send` with same revision yields one write + one `409`; timeout leaves `unknown`; editing `failed` rotates `operation_id`; editing `send` body rejected. |
+| **Step 2** | #2 (canonical skills + SHA-256 manifest) + memory lifecycle rules (per [ADR-002](../decisions/ADR-002-mem0.md); file-based #6a–6c are reference only) | User-edited projected copy reported `modified` and untouched; symlink/traversal rejected; automated writes cannot change owner-locked rows or revive deleted records. Deletion markers contain no text. |
+| **Step 3** | #8 (Python-only eligibility gate for MVP + fallback chains; shell gates deferred) | Gate returning ineligible skips at 0 tokens; gate error fails closed; partial snapshot never deletes fallback chains. |
+| **Step 4** | #6d (taint queue pattern inside host SQLite) + #5 (basic log/UI masking; reveal tokens deferred) + UI badges | Web/email fact lands in `pending` (not confirmed memory) until Keep; `mailto:` link escapes headers; secret split across two streamed chunks never emits plaintext. |
 | **Step 5** | #5 (streaming masker on LiveKit/SSE transcripts) | Interrupting voice stops speech without replaying or cancelling already-committed action; ending room preserves scheduled reminders. |
-| **Step 6** | #4 (MCP token broker) + #6e (memory search) + #7 (Rooms engine, optional) | Revoking agent token fails next MCP call immediately; Room `roundtable` obeys `max_waves`/`max_replies`; late member opens no wave; restart marks active turn `interrupted`. |
-| **Post-MVP** | #3 (Vault + domain-locked browser fill) | `google.com.evil.io` and `http://` downgrade both rejected; missing key locks vault instead of regenerating; `agent_can_read=False` never returns plaintext. |
+| **Step 6** | #4 (MCP token broker) + #7 (Rooms engine, optional; Mem0 handles semantic search) | Revoking agent token fails next MCP call immediately; Room `roundtable` obeys `max_waves`/`max_replies`; late member opens no wave; restart marks active turn `interrupted`. |
+| **Deferred** | #3 (Custom Vault + domain-locked browser fill) | Use `keyring` first per ADR-003. If built later: `google.com.evil.io` and `http://` downgrade rejected; missing key locks vault; `agent_can_read=False` never returns plaintext. |
 
 ## References
 

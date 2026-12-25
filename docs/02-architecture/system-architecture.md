@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Design under review · runtime, speech, memory and infrastructure decisions accepted · implementation pending |
-| Version | 0.6.0 |
+| Status | Accepted · Frozen v1.0 baseline · future major changes require an ADR · implementation pending |
+| Version | 1.0.0 |
 | Last updated | 2026-12-25 |
 | Related issues | [#8](https://github.com/avinashboruah/agent-platform/issues/8) System architecture · [#11](https://github.com/avinashboruah/agent-platform/issues/11) Standalone vs. hosted modes · [#12](https://github.com/avinashboruah/agent-platform/issues/12) Communication contracts · [#17](https://github.com/avinashboruah/agent-platform/issues/17) Harness · [#18](https://github.com/avinashboruah/agent-platform/issues/18) LangGraph · [#84](https://github.com/avinashboruah/agent-platform/issues/84) LiveKit boundary |
 | Related docs | [Project vision](../01-foundation/vision.md) · [Purpose](../01-foundation/purpose.md) · [MVP guide](../01-foundation/mvp.md) · [Threebot patterns](threebot-patterns.md) · [OpenMausBot patterns](openmausbot-patterns.md) · [Life Agent](../../agents/life-agent/README.md) |
@@ -14,6 +14,8 @@
 Build Life Agent first. Run the same planning workflow from a terminal, web app or optional voice session. The first proof is a local task that survives a restart, resists a duplicate request and cannot be written without authorization.
 
 **Reading order.** This document defines the target behavior. The [MVP guide](../01-foundation/mvp.md) defines the build sequence. Threebot and OpenMausBot are reference designs. Where they differ, the host rules below take precedence.
+
+> **Freeze rule (v1.0.0 — 2026-12-25).** Major architectural decisions in this document and in [ADR-001](../decisions/ADR-001-runtime-and-speech.md), [ADR-002](../decisions/ADR-002-mem0.md) and [ADR-003](../decisions/ADR-003-infrastructure.md) are **frozen** for the MVP build: modular Python monolith, host-owned state/permissions/single executor, LangGraph task workflows, LiveKit native speech-to-speech, Mem0 behind `MemoryProvider`, separated SQLite stores, and reused infrastructure libraries. Any change to a frozen boundary, public contract, data owner, or major dependency requires a new or superseding ADR in [docs/decisions/](../decisions/README.md). Small reversible implementation details within these boundaries may change in normal pull requests.
 
 ## Core architectural rules
 
