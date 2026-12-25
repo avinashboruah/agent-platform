@@ -32,3 +32,36 @@ playwright/.auth/
 .DS_Store
 .idea/
 .vscode/
+
+# Local reference clones (never commit)
+reference/
+
+# Local environments, package caches and test reports
+/.uv-cache/
+/.cache/
+/.tox/
+/.nox/
+/.hypothesis/
+.coverage.*
+/coverage.xml
+/junit.xml
+/test-results/
+
+# Local agent configuration and credentials
+/.aws/
+/.codex/
+/.agents/
+.envrc
+.netrc
+.pypirc
+*.p12
+*.pfx
+
+# Personal runtime data and local exports
+/.mem0/
+/qdrant/
+/recordings/
+/traces/
+/backups/
+/exports/
+/private/

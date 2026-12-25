@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install
+
+      - name: Verify lockfile and sync environment
+        run: |
+          uv lock --check
+          uv sync --locked
+
+      - name: Check formatting
+        run: uv run --locked ruff format --check agent_platform
+
+      - name: Lint
+        run: uv run --locked ruff check agent_platform
+
+      - name: Type check
+        run: uv run --locked pyright
+
+      - name: Run unit tests
+        run: uv run --locked pytest -q
+
+      - name: Audit resolved dependencies
+        run: |
+          uv export --locked --no-emit-project --format requirements-txt > /tmp/reqs.txt
+          uvx pip-audit -r /tmp/reqs.txt --strict
+
+      - name: CLI offline smoke test
+        run: uv run --locked python -m agent_platform --help
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
