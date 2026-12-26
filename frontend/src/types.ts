@@ -96,7 +96,15 @@ export interface HostMeta {
   privacy_policy: "local_only" | "cloud_allowed";
   memory_mode: string;
   notifications_configured: boolean;
+  voice_configured?: boolean;
   configured_providers?: string[];
+}
+
+export interface VoiceTokenResponse {
+  url: string;
+  room: string;
+  token: string;
+  expires_in_seconds: number;
 }
 
 export interface MemoryRecord {

@@ -14,6 +14,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Engine, and_, select
 
+from agent_platform.adapters.livekit.session import VoiceConsent
+from agent_platform.adapters.livekit.token import (
+    VoiceConfigError,
+    is_voice_configured,
+    mint_voice_token,
+)
 from agent_platform.adapters.models.google_genai import ModelProviderError
 from agent_platform.adapters.models.policy_guard import ModelDisclosureError
 from agent_platform.agents.life_agent.agent import TaskModel
@@ -116,6 +122,12 @@ class MemoryRevokeShareBody(_StrictBody):
     target_agent_id: str = Field(min_length=1, max_length=128)
 
 
+class VoiceTokenBody(_StrictBody):
+    media_consent: bool
+    raw_recording: bool = False
+    store_transcript: bool = False
+
+
 def create_app(
     *,
     engine: Engine,
@@ -135,6 +147,7 @@ def create_app(
     model_name: str = "scripted (offline)",
     memory_mode: str = "fake",
     notifications_configured: bool = False,
+    voice_configured: bool | None = None,
     configured_providers: tuple[str, ...] = (),
 ) -> FastAPI:
     """Create the local-first FastAPI host application."""
@@ -159,7 +172,9 @@ def create_app(
         response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; "
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self' wss://*.livekit.cloud https://*.livekit.cloud; "
+            "media-src 'self' blob: mediastream:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'",
         )
         return response
@@ -213,7 +228,41 @@ def create_app(
             "privacy_policy": privacy_policy,
             "memory_mode": memory_mode,
             "notifications_configured": notifications_configured,
+            "voice_configured": (
+                is_voice_configured() if voice_configured is None else voice_configured
+            ),
             "configured_providers": list(configured_providers),
+        }
+
+    @app.post("/api/voice/token")
+    async def voice_token_route(request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = VoiceTokenBody.model_validate(await request.json())
+        except (ValidationError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid voice consent payload.") from exc
+        consent = VoiceConsent(
+            media_consent=body.media_consent,
+            raw_recording=False,
+            store_transcript=False,
+        )
+        try:
+            bundle = mint_voice_token(
+                user_id=principal.user_id,
+                tenant_id=principal.tenant_id,
+                consent=consent,
+                privacy_policy=privacy_policy,
+            )
+        except PermissionDeniedError as exc:
+            raise HTTPException(status_code=403, detail=exc.message) from exc
+        except VoiceConfigError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "url": bundle.url,
+            "room": bundle.room,
+            "token": bundle.token,
+            "expires_in_seconds": bundle.expires_in_seconds,
         }
 
     @app.get("/api/calendar/events")

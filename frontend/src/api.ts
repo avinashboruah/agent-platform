@@ -9,6 +9,7 @@ import type {
   RequestSubmitResponse,
   SkillItem,
   TaskItem,
+  VoiceTokenResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -138,6 +139,17 @@ export const api = {
       `/api/memory/${encodeURIComponent(recordId)}`,
       { method: "DELETE" },
     );
+  },
+  getVoiceToken(mediaConsent: boolean) {
+    return requestJson<VoiceTokenResponse>("/api/voice/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        media_consent: mediaConsent,
+        raw_recording: false,
+        store_transcript: false,
+      }),
+    });
   },
   decideApproval(approvalId: string, expectedRevision: number, decision: "approve" | "decline") {
     return requestJson<{
