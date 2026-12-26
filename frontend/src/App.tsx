@@ -7,6 +7,7 @@ import { CalendarView } from "./components/CalendarView";
 import { ChatView } from "./components/ChatView";
 import { LoginScreen } from "./components/LoginScreen";
 import { MemoryView } from "./components/MemoryView";
+import { MobileNav } from "./components/MobileNav";
 import { ModelsView } from "./components/ModelsView";
 import { PersonalityView } from "./components/PersonalityView";
 import { SettingsView } from "./components/SettingsView";
@@ -55,6 +56,7 @@ export function App() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ViewId>("chat");
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
   const [meta, setMeta] = useState<HostMeta | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
@@ -217,17 +219,19 @@ export function App() {
   const inAgent = activeView === "chat" || activeView === "tasks" || activeView === "calendar";
 
   return (
-    <div className="h-screen flex bg-[#0e1e37] text-[#f3f6fa] overflow-hidden">
+    <div className="h-dvh flex bg-[#0e1e37] text-[#f3f6fa] overflow-hidden">
       {sidebarOpen && (
-        <Sidebar
-          activeView={activeView}
-          onSelect={setActiveView}
-          onCollapse={() => setSidebarOpen(false)}
-        />
+        <div className="hidden md:flex">
+          <Sidebar
+            activeView={activeView}
+            onSelect={setActiveView}
+            onCollapse={() => setSidebarOpen(false)}
+          />
+        </div>
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 shrink-0 border-b border-[#213a5e] bg-[#0a1629]/80 px-5 flex items-center justify-between gap-4">
+        <header className="h-14 shrink-0 border-b border-[#213a5e] bg-[#0a1629]/80 px-4 md:px-5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {!sidebarOpen && (
               <button
@@ -235,7 +239,7 @@ export function App() {
                 onClick={() => setSidebarOpen(true)}
                 aria-label="Show sidebar"
                 title="Show sidebar"
-                className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] text-[#9cb2ce] hover:text-[#fdd48e] transition shrink-0"
+                className="hidden md:inline-flex items-center justify-center h-8 w-8 rounded-lg border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] text-[#9cb2ce] hover:text-[#fdd48e] transition shrink-0"
               >
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
@@ -251,7 +255,7 @@ export function App() {
               onClick={() => setActiveView("memory")}
               aria-label="Shared Memory"
               title="Shared Memory"
-              className={`inline-flex items-center justify-center h-8 w-8 rounded-lg border transition ${
+              className={`hidden md:inline-flex items-center justify-center h-8 w-8 rounded-lg border transition ${
                 activeView === "memory"
                   ? "border-[#2f7077] bg-[#2f7077]/30 text-[#fdd48e]"
                   : "border-[#213a5e] bg-[#132642] hover:border-[#2f7077] text-[#9cb2ce] hover:text-[#f3f6fa]"
@@ -273,7 +277,7 @@ export function App() {
                   ? `${approvals.length} pending approval(s)`
                   : "No pending approvals"
               }
-              className={`relative inline-flex items-center justify-center h-8 w-8 rounded-lg border transition ${
+              className={`relative inline-flex items-center justify-center h-9 w-9 md:h-8 md:w-8 rounded-lg border transition ${
                 activeView === "approvals"
                   ? "border-[#2f7077] bg-[#2f7077]/30 text-[#fdd48e]"
                   : "border-[#213a5e] bg-[#132642] hover:border-[#2f7077] text-[#9cb2ce] hover:text-[#f3f6fa]"
@@ -290,7 +294,7 @@ export function App() {
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] px-2.5 py-1.5 text-xs text-[#9cb2ce] hover:text-[#f3f6fa] transition"
+              className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] px-2.5 py-1.5 text-xs text-[#9cb2ce] hover:text-[#f3f6fa] transition"
             >
               <LogOut className="h-3.5 w-3.5" />
               Sign out
@@ -299,7 +303,7 @@ export function App() {
         </header>
 
         {inAgent && (
-          <div className="shrink-0 border-b border-[#213a5e] bg-[#0a1629]/45 px-6 flex gap-2">
+          <div className="hidden md:flex shrink-0 border-b border-[#213a5e] bg-[#0a1629]/45 px-6 gap-2">
             {AGENT_TABS.map((tab) => {
               const isActive = activeView === tab.id;
               return (
@@ -352,6 +356,14 @@ export function App() {
           {activeView === "activity" && <ActivityView activity={activity} />}
           {activeView === "settings" && <SettingsView meta={meta} onLogout={handleLogout} />}
         </main>
+
+        <MobileNav
+          activeView={activeView}
+          moreOpen={mobileMoreOpen}
+          onSelect={setActiveView}
+          onToggleMore={setMobileMoreOpen}
+          onLogout={handleLogout}
+        />
       </div>
     </div>
   );

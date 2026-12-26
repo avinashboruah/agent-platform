@@ -92,6 +92,23 @@ class McpRegistry:
             raise McpError(f"Unknown MCP connector: {connector_id}")
         self._params[connector_id] = params
 
+    def mark_token_connected(self, connector_id: str, *, tool_names: tuple[str, ...]) -> None:
+        """Mark a pre-authorized connector as connected using host-verified token presence."""
+        state = self._connectors.get(connector_id)
+        if state is None:
+            return
+        state.tools = {
+            name: McpToolBinding(
+                connector_id=connector_id,
+                tool_name=name,
+                description="",
+                schema_hash="",
+            )
+            for name in tool_names
+        }
+        state.status = "connected"
+        state.last_error = None
+
     async def connect(self, connector_id: str) -> list[McpToolBinding]:
         """Connect over real MCP stdio, discover tools, and pin each tool's schema hash."""
         state = self._connectors.get(connector_id)

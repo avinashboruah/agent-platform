@@ -1,34 +1,271 @@
-import { Brain, Lock } from "lucide-react";
-import type { HostMeta } from "../types";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Check, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
+import { api } from "../api";
+import type { HostMeta, MemoryRecord, MemorySuggestion } from "../types";
 
 interface MemoryViewProps {
   meta: HostMeta | null;
 }
 
 export function MemoryView({ meta }: MemoryViewProps) {
+  const [records, setRecords] = useState<MemoryRecord[]>([]);
+  const [pending, setPending] = useState<MemorySuggestion[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [newText, setNewText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
+
+  const loadMemory = useCallback(async () => {
+    try {
+      const data = await api.getMemory();
+      setRecords(data.records);
+      setPending(data.pending);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load memory.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMemory();
+  }, [loadMemory]);
+
+  async function handleAdd(e: FormEvent) {
+    e.preventDefault();
+    const cleaned = newText.trim();
+    if (!cleaned || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await api.addMemory(cleaned, true);
+      setNewText("");
+      await loadMemory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save memory.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleConfirm(suggestionId: string) {
+    setError(null);
+    try {
+      await api.confirmMemorySuggestion(suggestionId);
+      await loadMemory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not keep suggestion.");
+    }
+  }
+
+  async function handleDiscard(suggestionId: string) {
+    setError(null);
+    try {
+      await api.discardMemorySuggestion(suggestionId);
+      await loadMemory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not discard suggestion.");
+    }
+  }
+
+  async function handleSaveEdit(record: MemoryRecord) {
+    const cleaned = editText.trim();
+    if (!cleaned) return;
+    setError(null);
+    try {
+      await api.reviseMemory(record.record_id, record.revision, cleaned);
+      setEditingId(null);
+      setEditText("");
+      await loadMemory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update memory.");
+    }
+  }
+
+  async function handleForget(recordId: string) {
+    setError(null);
+    try {
+      await api.forgetMemory(recordId);
+      await loadMemory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not forget memory.");
+    }
+  }
+
   const modeLabel =
-    meta?.memory_mode === "mem0" ? "Local semantic memory (Mem0 + Qdrant)" : "Offline test memory";
+    meta?.memory_mode === "mem0"
+      ? "Semantic search enabled (Mem0 + Qdrant)"
+      : "Saved locally (offline search)";
 
   return (
-    <div className="p-6 max-w-4xl mx-auto space-y-4">
-      <div className="rounded-xl border border-[#213a5e] bg-[#132642] p-5 flex items-start gap-3">
-        <Brain className="h-5 w-5 text-[#fdd48e] shrink-0 mt-0.5" />
-        <div className="space-y-1">
-          <div className="text-sm font-medium text-[#f3f6fa]">Shared across all agents</div>
-          <p className="text-xs text-[#9cb2ce] leading-relaxed">
-            Storage: <span className="text-[#f3f6fa]">{modeLabel}</span>. Only facts you approve are
-            remembered, and you decide which agents can read or share them.
-          </p>
-        </div>
+    <div className="p-6 max-w-3xl mx-auto space-y-8">
+      <div className="space-y-1">
+        <h2 className="text-base font-semibold text-[#f3f6fa]">Shared across all agents</h2>
+        <p className="text-xs text-[#8fa7c7] leading-relaxed">
+          {modeLabel}. Only approved facts are remembered. Forgotten items stay deleted even after
+          restoring a backup.
+        </p>
       </div>
 
-      <div className="rounded-xl border border-dashed border-[#213a5e] bg-[#0a1629]/60 p-6 text-xs text-[#8fa7c7] flex items-center gap-2.5">
-        <Lock className="h-4 w-4 shrink-0 text-[#2f7077]" />
-        <span>
-          Controls to review suggestions, edit preferences, share with agents, or forget items will
-          appear here next.
-        </span>
-      </div>
+      {/* Add preference */}
+      <form onSubmit={handleAdd} className="flex gap-2">
+        <input
+          type="text"
+          value={newText}
+          onChange={(e) => setNewText(e.target.value)}
+          placeholder="Add a preference (for example: I prefer morning study)"
+          className="flex-1 rounded-xl border border-[#213a5e] bg-[#132642] px-4 py-2.5 text-sm text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-2 focus:ring-[#fdd48e]/60"
+        />
+        <button
+          type="submit"
+          disabled={saving || !newText.trim()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#fdd48e] hover:bg-[#ffe0a8] disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2.5 text-sm font-semibold text-[#0e1e37] transition"
+        >
+          <Plus className="h-4 w-4" />
+          Save
+        </button>
+      </form>
+
+      {error && (
+        <div className="rounded-lg border border-red-400/35 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+          {error}
+        </div>
+      )}
+
+      {/* Pending suggestions */}
+      {pending.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="text-xs font-medium text-[#fdd48e]">Waiting for your review</h3>
+          <ul className="divide-y divide-[#213a5e] border-t border-b border-[#213a5e]">
+            {pending.map((sug) => (
+              <li key={sug.suggestion_id} className="py-4 flex items-start justify-between gap-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="text-sm text-[#f3f6fa]">{sug.text}</div>
+                  <div className="text-xs text-[#6f89ab]">
+                    Source: {sug.source} &nbsp; Expires {sug.expires_at}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirm(sug.suggestion_id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#fdd48e] hover:bg-[#ffe0a8] px-3 py-1.5 text-xs font-semibold text-[#0e1e37] transition"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Keep
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDiscard(sug.suggestion_id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] px-3 py-1.5 text-xs text-[#d6e2f0] transition"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Discard
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Saved records */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-medium text-[#8fa7c7]">Remembered</h3>
+          <span className="text-xs text-[#6f89ab] tabular-nums">{records.length}</span>
+        </div>
+
+        {loading ? (
+          <div className="py-8 text-xs text-[#8fa7c7]">Loading memory...</div>
+        ) : records.length === 0 ? (
+          <div className="py-10 text-center border-t border-b border-[#213a5e] text-sm text-[#8fa7c7]">
+            Nothing remembered yet. Add a preference above when you are ready.
+          </div>
+        ) : (
+          <ul className="divide-y divide-[#213a5e] border-t border-b border-[#213a5e]">
+            {records.map((rec) => {
+              const isEditing = editingId === rec.record_id;
+              return (
+                <li key={rec.record_id} className="py-4 space-y-2">
+                  {isEditing ? (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={editText}
+                        onChange={(e) => setEditText(e.target.value)}
+                        className="flex-1 rounded-lg border border-[#2f7077] bg-[#0a1629] px-3 py-2 text-sm text-[#f3f6fa] focus:outline-none focus:ring-2 focus:ring-[#fdd48e]/60"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveEdit(rec)}
+                        className="rounded-lg bg-[#fdd48e] hover:bg-[#ffe0a8] px-3 py-2 text-xs font-semibold text-[#0e1e37] transition"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(null);
+                          setEditText("");
+                        }}
+                        className="rounded-lg border border-[#213a5e] bg-[#132642] px-3 py-2 text-xs text-[#d6e2f0] transition"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-sm text-[#f3f6fa]">{rec.text}</div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-[#6f89ab]">
+                          <span className="tabular-nums">v{rec.revision}</span>
+                          <span>Owner: {rec.owner_agent_id}</span>
+                          {rec.owner_locked && (
+                            <span className="inline-flex items-center gap-1 text-[#8dd0d6]">
+                              <Lock className="h-3 w-3" />
+                              Locked to you
+                            </span>
+                          )}
+                          {rec.shared_with_agents.length > 0 && (
+                            <span>Shared with: {rec.shared_with_agents.join(", ")}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(rec.record_id);
+                            setEditText(rec.text);
+                          }}
+                          aria-label="Edit memory"
+                          title="Edit"
+                          className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#8fa7c7] hover:text-[#f3f6fa] hover:bg-[#132642] transition"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleForget(rec.record_id)}
+                          aria-label="Forget memory"
+                          title="Forget"
+                          className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#8fa7c7] hover:text-red-300 hover:bg-red-500/10 transition"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

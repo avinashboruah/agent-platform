@@ -343,6 +343,43 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
         assert meta_res.json()["privacy_policy"] == "local_only"
         assert "model_name" in meta_res.json()
 
+        # Shared Memory API: create, revise, stale-rev conflict, secret rejection, isolate, forget.
+        assert (
+            client.post(
+                "/api/memory",
+                json={"text": "key sk-proj-SUPERSECRETVALUE1234567890"},
+                headers=headers_a,
+            ).status_code
+            == 400
+        )
+        m_add = client.post(
+            "/api/memory",
+            json={"text": "I prefer morning study", "owner_locked": True},
+            headers=headers_a,
+        )
+        assert m_add.status_code == 200
+        rec_id = m_add.json()["record_id"]
+        assert len(client.get("/api/memory", headers=headers_a).json()["records"]) == 1
+        assert client.get("/api/memory", headers=headers_b).json()["records"] == []
+        m_rev = client.put(
+            f"/api/memory/{rec_id}",
+            json={"expected_revision": 1, "new_text": "I prefer evening study"},
+            headers=headers_a,
+        )
+        assert m_rev.status_code == 200
+        assert m_rev.json()["revision"] == 2
+        assert (
+            client.put(
+                f"/api/memory/{rec_id}",
+                json={"expected_revision": 1, "new_text": "Stale edit"},
+                headers=headers_a,
+            ).status_code
+            == 409
+        )
+        assert client.delete(f"/api/memory/{rec_id}", headers=headers_b).status_code == 404
+        assert client.delete(f"/api/memory/{rec_id}", headers=headers_a).status_code == 200
+        assert client.get("/api/memory", headers=headers_a).json()["records"] == []
+
         # MCP connector catalog lists optional tools disconnected with zero permissions.
         cats = client.get("/api/mcp/connectors", headers=headers_a)
         assert cats.status_code == 200

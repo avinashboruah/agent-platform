@@ -99,6 +99,32 @@ export interface HostMeta {
   configured_providers?: string[];
 }
 
+export interface MemoryRecord {
+  record_id: string;
+  owner_agent_id: string;
+  shared_with_agents: string[];
+  text: string;
+  revision: number;
+  source: string;
+  owner_locked: boolean;
+  updated_at: string;
+}
+
+export interface MemorySuggestion {
+  suggestion_id: string;
+  owner_agent_id: string;
+  proposed_shared_with: string[];
+  text: string;
+  source: string;
+  expires_at: string;
+}
+
+export interface MemoryListResponse {
+  memory_mode: string;
+  records: MemoryRecord[];
+  pending: MemorySuggestion[];
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "error";

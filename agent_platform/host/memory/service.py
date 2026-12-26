@@ -562,6 +562,56 @@ class HostMemoryService:
         self._cache[cache_key] = verified
         return RecallOutcome(records=verified, degraded=False)
 
+    def list_records(self, *, tenant_id: str, user_id: str) -> list[StoredMemory]:
+        """List confirmed memories belonging strictly to `(tenant_id, user_id)`."""
+        try:
+            deleted_ids = self._journal.load()
+        except MemoryBackendError:
+            return []
+        return sorted(
+            (
+                rec
+                for rec in self._meta.values()
+                if rec.tenant_id == tenant_id
+                and rec.user_id == user_id
+                and rec.record_id not in deleted_ids
+            ),
+            key=lambda r: r.updated_at,
+            reverse=True,
+        )
+
+    def list_pending(self, *, tenant_id: str, user_id: str) -> list[PendingSuggestion]:
+        """List unresolved memory suggestions owned by `(tenant_id, user_id)`."""
+        return sorted(
+            (
+                sug
+                for sug in self._pending.values()
+                if sug.tenant_id == tenant_id and sug.user_id == user_id and sug.status == "pending"
+            ),
+            key=lambda s: s.expires_at,
+        )
+
+    def discard(self, *, tenant_id: str, user_id: str, suggestion_id: str) -> None:
+        """Discard a pending suggestion without writing it to searchable memory."""
+        sug = self._pending.get(suggestion_id)
+        if sug is None or sug.tenant_id != tenant_id or sug.user_id != user_id:
+            raise NotFoundError("Pending memory suggestion not found.")
+        if sug.status != "pending":
+            raise ApprovalConflictError("Suggestion was already resolved.")
+        discarded = PendingSuggestion(
+            suggestion_id=sug.suggestion_id,
+            tenant_id=sug.tenant_id,
+            user_id=sug.user_id,
+            owner_agent_id=sug.owner_agent_id,
+            proposed_shared_with=sug.proposed_shared_with,
+            text=sug.text,
+            source=sug.source,
+            expires_at=sug.expires_at,
+            status="discarded",
+        )
+        self._pending[suggestion_id] = discarded
+        self._persist_suggestion(discarded)
+
     def restore_backup_and_reapply_deletions(
         self,
         snapshot: dict[str, StoredMemory],

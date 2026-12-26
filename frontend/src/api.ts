@@ -3,6 +3,7 @@ import type {
   CalendarResponse,
   HostMeta,
   McpConnector,
+  MemoryListResponse,
   PendingApproval,
   PresetsResponse,
   RequestSubmitResponse,
@@ -99,6 +100,44 @@ export const api = {
         mode,
       }),
     });
+  },
+  getMemory() {
+    return requestJson<MemoryListResponse>("/api/memory");
+  },
+  addMemory(text: string, ownerLocked = true) {
+    return requestJson<{ record_id: string; revision: number; text: string }>("/api/memory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, owner_locked: ownerLocked }),
+    });
+  },
+  confirmMemorySuggestion(suggestionId: string) {
+    return requestJson<{ record_id: string; revision: number }>(
+      `/api/memory/suggestions/${encodeURIComponent(suggestionId)}/confirm`,
+      { method: "POST" },
+    );
+  },
+  discardMemorySuggestion(suggestionId: string) {
+    return requestJson<{ suggestion_id: string; status: string }>(
+      `/api/memory/suggestions/${encodeURIComponent(suggestionId)}/discard`,
+      { method: "POST" },
+    );
+  },
+  reviseMemory(recordId: string, expectedRevision: number, newText: string) {
+    return requestJson<{ record_id: string; revision: number; text: string }>(
+      `/api/memory/${encodeURIComponent(recordId)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_revision: expectedRevision, new_text: newText }),
+      },
+    );
+  },
+  forgetMemory(recordId: string) {
+    return requestJson<{ record_id: string; deleted: boolean }>(
+      `/api/memory/${encodeURIComponent(recordId)}`,
+      { method: "DELETE" },
+    );
   },
   decideApproval(approvalId: string, expectedRevision: number, decision: "approve" | "decline") {
     return requestJson<{

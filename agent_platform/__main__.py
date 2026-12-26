@@ -278,6 +278,7 @@ def _handle_serve(args: argparse.Namespace) -> int:
     )
     from agent_platform.host.memory.service import (
         DeletionJournal,
+        FakeMemoryBackend,
         HostMemoryService,
         MemoryBackendError,
     )
@@ -362,15 +363,16 @@ def _handle_serve(args: argparse.Namespace) -> int:
             args.memory or os.environ.get("AGENT_PLATFORM_MEMORY", "").strip().lower() or "fake"
         )
         selected_memory: MemoryProvider | None = None
+        journal = DeletionJournal(args.data_dir / "deletion_journal.json")
         if memory_mode == "mem0":
             try:
-                backend = Mem0QdrantBackend(
+                mem0_backend = Mem0QdrantBackend(
                     data_dir=args.data_dir,
                     allow_cloud_embeddings=allow_cloud,
                 )
                 mem_service = HostMemoryService(
-                    backend=backend,
-                    journal=DeletionJournal(args.data_dir / "deletion_journal.json"),
+                    backend=mem0_backend,
+                    journal=journal,
                     engine=engine,
                 )
                 selected_memory = HostMemoryRecallAdapter(mem_service)
@@ -380,6 +382,19 @@ def _handle_serve(args: argparse.Namespace) -> int:
                 )
             except MemoryBackendError as exc:
                 print(f"Memory backend degraded (continuing without Mem0): {exc}", flush=True)
+                mem_service = HostMemoryService(
+                    backend=FakeMemoryBackend(),
+                    journal=journal,
+                    engine=engine,
+                )
+                selected_memory = HostMemoryRecallAdapter(mem_service)
+        else:
+            mem_service = HostMemoryService(
+                backend=FakeMemoryBackend(),
+                journal=journal,
+                engine=engine,
+            )
+            selected_memory = HostMemoryRecallAdapter(mem_service)
 
         active_model_label = (
             f"Google Gemini ({model_name})" if selected_model is not None else "scripted (offline)"
@@ -395,6 +410,16 @@ def _handle_serve(args: argparse.Namespace) -> int:
             )
             if os.environ.get(env_var, "").strip()
         )
+        from agent_platform.adapters.calendar.google_calendar_auth import load_token_json
+        from agent_platform.host.mcp.registry import McpRegistry
+
+        mcp_registry = McpRegistry()
+        if load_token_json():
+            mcp_registry.mark_token_connected(
+                "google-calendar",
+                tool_names=("list_events", "create_event", "move_event"),
+            )
+
         app = create_app(
             engine=engine,
             checkpoints_path=checkpoints_db,
@@ -402,9 +427,11 @@ def _handle_serve(args: argparse.Namespace) -> int:
             allowed_origins=allowed_origins,
             model=selected_model,
             memory=selected_memory,
+            memory_service=mem_service,
+            mcp_registry=mcp_registry,
             privacy_policy=privacy_policy,
             model_name=active_model_label,
-            memory_mode="mem0" if selected_memory is not None else "fake",
+            memory_mode=memory_mode if memory_mode == "mem0" else "fake",
             notifications_configured=notifications_configured,
             configured_providers=configured_providers,
         )

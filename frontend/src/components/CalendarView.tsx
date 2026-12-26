@@ -67,6 +67,14 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
   const [loading, setLoading] = useState<boolean>(true);
   const [reloadTick, setReloadTick] = useState(0);
 
+  useEffect(() => {
+    function handleResize() {
+      if (window.innerWidth < 768) setViewMode("day");
+    }
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
   const selectedIso = toIsoDate(selectedDate);
   const todayIso = toIsoDate(new Date());
 
@@ -135,7 +143,7 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
   const allDayEvents = visibleEvents.filter((ev) => !ev.start.includes("T"));
 
   return (
-    <div className="p-6 max-w-5xl mx-auto space-y-5">
+    <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-4 md:space-y-5">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -176,7 +184,7 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
-          <div className="inline-flex rounded-lg border border-[#213a5e] bg-[#0a1629] p-0.5">
+          <div className="hidden md:inline-flex rounded-lg border border-[#213a5e] bg-[#0a1629] p-0.5">
             {(["day", "week"] as const).map((mode) => (
               <button
                 key={mode}
@@ -233,11 +241,11 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
 
           <div className="relative flex" style={{ height: HOURS.length * HOUR_HEIGHT }}>
             {/* Hour gutter */}
-            <div className="w-20 shrink-0 border-r border-[#213a5e]">
+            <div className="w-14 md:w-20 shrink-0 border-r border-[#213a5e]">
               {HOURS.map((h) => (
                 <div
                   key={h}
-                  className="pr-3 text-right text-[11px] tabular-nums text-[#6f89ab] -mt-2 first:mt-1"
+                  className="pr-2 md:pr-3 text-right text-[10px] md:text-[11px] tabular-nums text-[#6f89ab] -mt-2 first:mt-1"
                   style={{ height: HOUR_HEIGHT }}
                 >
                   {formatHour(h)}

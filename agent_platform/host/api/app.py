@@ -31,6 +31,12 @@ from agent_platform.host.approvals.service import ApprovalDecision, cancel_opera
 from agent_platform.host.errors import HostError, NotFoundError, PermissionDeniedError
 from agent_platform.host.mcp.registry import McpRegistry
 from agent_platform.host.memory.fake import MemoryProvider
+from agent_platform.host.memory.service import (
+    DeletionJournal,
+    FakeMemoryBackend,
+    HostMemoryService,
+    MemoryBackendError,
+)
 from agent_platform.host.runtime import resume_life_agent_approval, run_life_agent_request
 from agent_platform.host.skills.loader import SkillManager, SkillValidationError
 from agent_platform.host.storage.schema import approvals, operations, receipts
@@ -95,6 +101,21 @@ class PresetUpdateBody(_StrictBody):
     tone: ToneMode = "default"
 
 
+class MemoryCreateBody(_StrictBody):
+    text: str = Field(min_length=1, max_length=1000)
+    owner_locked: bool = True
+    shared_with_agents: list[str] = Field(default_factory=list, max_length=16)
+
+
+class MemoryReviseBody(_StrictBody):
+    expected_revision: int = Field(ge=1)
+    new_text: str = Field(min_length=1, max_length=1000)
+
+
+class MemoryRevokeShareBody(_StrictBody):
+    target_agent_id: str = Field(min_length=1, max_length=128)
+
+
 def create_app(
     *,
     engine: Engine,
@@ -108,6 +129,7 @@ def create_app(
     secure_cookies: bool = False,
     model: TaskModel | None = None,
     memory: MemoryProvider | None = None,
+    memory_service: HostMemoryService | None = None,
     mcp_registry: McpRegistry | None = None,
     privacy_policy: Literal["local_only", "cloud_allowed"] = "local_only",
     model_name: str = "scripted (offline)",
@@ -119,6 +141,11 @@ def create_app(
     app = FastAPI(title="Agent Platform Host", version="0.1.0", docs_url=None, redoc_url=None)
     skill_mgr = skills or SkillManager(allowlist={})
     mcp_mgr = mcp_registry or McpRegistry()
+    mem_svc = memory_service or HostMemoryService(
+        backend=FakeMemoryBackend(),
+        journal=DeletionJournal(checkpoints_path.parent / "deletion_journal.json"),
+        engine=engine,
+    )
     events = event_log or EventLog()
     preset_store = presets or PresetStore()
     request_ops: dict[tuple[str, str, str], str] = {}
@@ -658,6 +685,184 @@ def create_app(
         require_admin(principal)
         removed = skill_mgr.remove(skill_id)
         return {"id": skill_id, "removed": removed, "user_records_preserved": True}
+
+    @app.get("/api/memory")
+    async def list_memory_route(request: Request) -> dict[str, Any]:
+        principal = authenticate_request(request, sessions)
+        records = mem_svc.list_records(tenant_id=principal.tenant_id, user_id=principal.user_id)
+        pending = mem_svc.list_pending(tenant_id=principal.tenant_id, user_id=principal.user_id)
+        return {
+            "memory_mode": memory_mode,
+            "records": [
+                {
+                    "record_id": r.record_id,
+                    "owner_agent_id": r.owner_agent_id,
+                    "shared_with_agents": sorted(r.shared_with_agents),
+                    "text": r.text,
+                    "revision": r.revision,
+                    "source": r.source,
+                    "owner_locked": r.owner_locked,
+                    "updated_at": r.updated_at,
+                }
+                for r in records
+            ],
+            "pending": [
+                {
+                    "suggestion_id": s.suggestion_id,
+                    "owner_agent_id": s.owner_agent_id,
+                    "proposed_shared_with": sorted(s.proposed_shared_with),
+                    "text": s.text,
+                    "source": s.source,
+                    "expires_at": s.expires_at,
+                }
+                for s in pending
+            ],
+        }
+
+    @app.post("/api/memory")
+    async def create_memory_route(request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = MemoryCreateBody.model_validate(await request.json())
+            now = clock()
+            sug = mem_svc.propose(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                owner_agent_id="life-agent",
+                text=body.text,
+                source="user",
+                now=now,
+                shared_with_agents=frozenset(
+                    a.strip() for a in body.shared_with_agents if a.strip()
+                ),
+            )
+            rec = mem_svc.confirm(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                suggestion_id=sug.suggestion_id,
+                now=now,
+                owner_locked=body.owner_locked,
+            )
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid memory payload.") from exc
+        except PermissionDeniedError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        except MemoryBackendError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "record_id": rec.record_id,
+            "revision": rec.revision,
+            "text": rec.text,
+            "owner_locked": rec.owner_locked,
+        }
+
+    @app.post("/api/memory/suggestions/{suggestion_id}/confirm")
+    async def confirm_memory_suggestion_route(
+        suggestion_id: str, request: Request
+    ) -> dict[str, Any]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            rec = mem_svc.confirm(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                suggestion_id=suggestion_id,
+                now=clock(),
+                owner_locked=True,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except HostError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        except MemoryBackendError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {"record_id": rec.record_id, "revision": rec.revision}
+
+    @app.post("/api/memory/suggestions/{suggestion_id}/discard")
+    async def discard_memory_suggestion_route(
+        suggestion_id: str, request: Request
+    ) -> dict[str, Any]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            mem_svc.discard(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                suggestion_id=suggestion_id,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except HostError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        return {"suggestion_id": suggestion_id, "status": "discarded"}
+
+    @app.put("/api/memory/{record_id}")
+    async def revise_memory_route(record_id: str, request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = MemoryReviseBody.model_validate(await request.json())
+            updated = mem_svc.revise(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                record_id=record_id,
+                expected_revision=body.expected_revision,
+                new_text=body.new_text,
+                actor="user",
+                now=clock(),
+            )
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid memory revision.") from exc
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except PermissionDeniedError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        except HostError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        except MemoryBackendError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {"record_id": updated.record_id, "revision": updated.revision, "text": updated.text}
+
+    @app.post("/api/memory/{record_id}/revoke-share")
+    async def revoke_memory_share_route(record_id: str, request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = MemoryRevokeShareBody.model_validate(await request.json())
+            updated = mem_svc.revoke_share(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                record_id=record_id,
+                target_agent_id=body.target_agent_id,
+                now=clock(),
+            )
+        except (ValidationError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid revoke payload.") from exc
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except MemoryBackendError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "record_id": updated.record_id,
+            "shared_with_agents": sorted(updated.shared_with_agents),
+        }
+
+    @app.delete("/api/memory/{record_id}")
+    async def delete_memory_route(record_id: str, request: Request) -> dict[str, Any]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            mem_svc.forget(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                record_id=record_id,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except MemoryBackendError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {"record_id": record_id, "deleted": True}
 
     @app.get("/api/mcp/connectors")
     async def list_mcp_connectors(request: Request) -> dict[str, Any]:

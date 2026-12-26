@@ -32,7 +32,7 @@ export function ChatView({
 
   return (
     <div className="flex flex-col h-full max-w-4xl mx-auto">
-      <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+      <div className="flex-1 overflow-y-auto px-4 md:px-6 py-4 md:py-5 space-y-4">
         {messages.length === 0 && (
           <div className="rounded-2xl border border-dashed border-[#213a5e] bg-[#0a1629]/60 p-8 text-center my-8">
             <h2 className="text-base font-medium text-[#f3f6fa] mb-1">Start a conversation</h2>
@@ -49,7 +49,7 @@ export function ChatView({
             className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
           >
             <div
-              className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm leading-relaxed border ${
+              className={`max-w-[90%] md:max-w-[80%] rounded-2xl px-4 py-3 text-sm leading-relaxed border ${
                 msg.role === "user"
                   ? "bg-[#2f7077]/35 border-[#2f7077]/70 text-[#f3f6fa]"
                   : msg.role === "error"
@@ -117,7 +117,7 @@ export function ChatView({
 
       <form
         onSubmit={handleSubmit}
-        className="border-t border-[#213a5e] bg-[#0a1629]/80 px-6 py-4 space-y-2.5"
+        className="border-t border-[#213a5e] bg-[#0a1629]/80 px-4 md:px-6 py-3 md:py-4 space-y-2.5"
       >
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className="inline-flex rounded-lg border border-[#213a5e] bg-[#0e1e37] p-0.5">
