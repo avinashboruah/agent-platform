@@ -559,3 +559,24 @@ def test_serve_cli_rejects_non_loopback_host(tmp_path: Path) -> None:
     )
     assert res.returncode == 1
     assert "non-loopback" in res.stdout
+
+
+def test_serve_cli_rejects_insecure_allowed_origin(tmp_path: Path) -> None:
+    """Extra non-loopback origins must use https:// (never plain http://)."""
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agent_platform",
+            "serve",
+            "--data-dir",
+            str(tmp_path / "srv"),
+            "--allowed-origin",
+            "http://evil.example",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 1
+    assert "https://" in res.stdout

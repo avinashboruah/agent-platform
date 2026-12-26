@@ -128,6 +128,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Memory backend (default: AGENT_PLATFORM_MEMORY or fake).",
     )
+    serve_parser.add_argument(
+        "--allowed-origin",
+        action="append",
+        default=[],
+        help="Extra exact origin allowed for CSRF checks (e.g. https://laptop.ts.net).",
+    )
     return parser
 
 
@@ -353,12 +359,21 @@ def _handle_serve(args: argparse.Namespace) -> int:
                 )
             }
         )
-        allowed_origins = frozenset(
-            {
-                f"http://127.0.0.1:{args.port}",
-                f"http://localhost:{args.port}",
-            }
-        )
+        allowed = {
+            f"http://127.0.0.1:{args.port}",
+            f"http://localhost:{args.port}",
+        }
+        for raw_origin in args.allowed_origin:
+            origin = raw_origin.strip().rstrip("/")
+            if not origin:
+                continue
+            if not origin.startswith("https://") and not origin.startswith(
+                ("http://127.0.0.1", "http://localhost")
+            ):
+                print(f"Refusing insecure non-loopback origin (use https://): {origin!r}")
+                return 1
+            allowed.add(origin)
+        allowed_origins = frozenset(allowed)
         memory_mode = (
             args.memory or os.environ.get("AGENT_PLATFORM_MEMORY", "").strip().lower() or "fake"
         )
