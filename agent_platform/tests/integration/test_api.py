@@ -119,9 +119,7 @@ def test_loopback_bind_auth_csrf_content_type_and_headers(tmp_path: Path) -> Non
         assert "default-src 'self'" in ui.headers["content-security-policy"]
         assert ui.headers["x-content-type-options"] == "nosniff"
         assert "<style" not in ui.text
-        assert 'id="login-token"' in ui.text
-        assert 'id="login-btn"' in ui.text
-        assert 'id="logout-btn"' in ui.text
+        assert client.get("/assets/..%2F..%2Fetc%2Fpasswd").status_code == 404
         css = client.get("/static/style.css")
         assert css.status_code == 200
         assert "text/css" in css.headers["content-type"]
@@ -129,6 +127,7 @@ def test_loopback_bind_auth_csrf_content_type_and_headers(tmp_path: Path) -> Non
 
         # Unauthenticated request rejected.
         assert client.get("/api/tasks").status_code == 401
+        assert client.get("/api/meta").status_code == 401
         assert (
             client.post(
                 "/api/requests",
@@ -337,6 +336,12 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
         assert rem.json()["user_records_preserved"] is True
         assert len(client.get("/api/tasks", headers=headers_a).json()["tasks"]) == 1
         assert len(client.get("/api/activity", headers=headers_a).json()["activity"]) >= 2
+
+        # Meta endpoint returns non-secret host metadata.
+        meta_res = client.get("/api/meta", headers=headers_a)
+        assert meta_res.status_code == 200
+        assert meta_res.json()["privacy_policy"] == "local_only"
+        assert "model_name" in meta_res.json()
 
         # MCP connector catalog lists optional tools disconnected with zero permissions.
         cats = client.get("/api/mcp/connectors", headers=headers_a)

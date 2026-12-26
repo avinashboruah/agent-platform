@@ -41,6 +41,17 @@ _STATIC_DIR = Path(__file__).parent / "static"
 _STATIC_INDEX = _STATIC_DIR / "index.html"
 _STATIC_JS = _STATIC_DIR / "app.js"
 _STATIC_CSS = _STATIC_DIR / "style.css"
+_FRONTEND_DIST_DIR = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+_FRONTEND_INDEX = _FRONTEND_DIST_DIR / "index.html"
+_FRONTEND_ASSETS = _FRONTEND_DIST_DIR / "assets"
+_ASSET_MEDIA_TYPES = {
+    ".js": "application/javascript",
+    ".mjs": "application/javascript",
+    ".css": "text/css",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
 _DEFAULT_ALLOWED_ORIGINS = frozenset(
     {
         "http://127.0.0.1:8000",
@@ -99,6 +110,10 @@ def create_app(
     memory: MemoryProvider | None = None,
     mcp_registry: McpRegistry | None = None,
     privacy_policy: Literal["local_only", "cloud_allowed"] = "local_only",
+    model_name: str = "scripted (offline)",
+    memory_mode: str = "fake",
+    notifications_configured: bool = False,
+    configured_providers: tuple[str, ...] = (),
 ) -> FastAPI:
     """Create the local-first FastAPI host application."""
     app = FastAPI(title="Agent Platform Host", version="0.1.0", docs_url=None, redoc_url=None)
@@ -124,9 +139,22 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     async def serve_ui() -> HTMLResponse:
+        if _FRONTEND_INDEX.is_file():
+            return HTMLResponse(_FRONTEND_INDEX.read_text(encoding="utf-8"))
         if not _STATIC_INDEX.exists():
             return HTMLResponse("<h1>Agent Platform</h1>", status_code=200)
         return HTMLResponse(_STATIC_INDEX.read_text(encoding="utf-8"))
+
+    @app.get("/assets/{filename}")
+    async def serve_frontend_asset(filename: str) -> Response:
+        if not _FRONTEND_ASSETS.is_dir():
+            raise HTTPException(status_code=404, detail="Asset not found.")
+        assets_root = _FRONTEND_ASSETS.resolve()
+        candidate = (assets_root / filename).resolve()
+        if not candidate.is_relative_to(assets_root) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Asset not found.")
+        media_type = _ASSET_MEDIA_TYPES.get(candidate.suffix.lower(), "application/octet-stream")
+        return Response(content=candidate.read_bytes(), media_type=media_type)
 
     @app.get("/static/app.js")
     async def serve_app_js() -> Response:
@@ -149,6 +177,47 @@ def create_app(
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/meta")
+    async def meta(request: Request) -> dict[str, Any]:
+        authenticate_request(request, sessions)
+        return {
+            "model_name": model_name,
+            "privacy_policy": privacy_policy,
+            "memory_mode": memory_mode,
+            "notifications_configured": notifications_configured,
+            "configured_providers": list(configured_providers),
+        }
+
+    @app.get("/api/calendar/events")
+    async def list_calendar_events_route(
+        request: Request,
+        date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        timezone: str = Query(default="Asia/Kolkata", min_length=1, max_length=128),
+    ) -> dict[str, Any]:
+        authenticate_request(request, sessions)
+        try:
+            from googleapiclient.discovery import build
+
+            from agent_platform.adapters.calendar.google_calendar_auth import (
+                load_google_calendar_credentials,
+            )
+            from agent_platform.adapters.calendar.google_calendar_mcp import list_events_impl
+
+            creds = load_google_calendar_credentials()
+        except Exception:
+            return {"connected": False, "date": date, "timezone": timezone, "events": []}
+        try:
+            service = build("calendar", "v3", credentials=creds, cache_discovery=False)
+            payload = json.loads(list_events_impl(service, local_date=date, timezone=timezone))
+            return {
+                "connected": True,
+                "date": payload["date"],
+                "timezone": payload["timezone"],
+                "events": payload["events"],
+            }
+        except Exception:
+            return {"connected": True, "date": date, "timezone": timezone, "events": []}
 
     @app.post("/api/auth/login")
     async def login(request: Request, response: Response) -> dict[str, str]:

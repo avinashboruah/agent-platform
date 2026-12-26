@@ -1,0 +1,358 @@
+import { useCallback, useEffect, useState } from "react";
+import { Bell, Brain, LogOut, PanelLeftOpen } from "lucide-react";
+import { ApiError, api } from "./api";
+import { ActivityView } from "./components/ActivityView";
+import { ApprovalsView } from "./components/ApprovalsView";
+import { CalendarView } from "./components/CalendarView";
+import { ChatView } from "./components/ChatView";
+import { LoginScreen } from "./components/LoginScreen";
+import { MemoryView } from "./components/MemoryView";
+import { ModelsView } from "./components/ModelsView";
+import { PersonalityView } from "./components/PersonalityView";
+import { SettingsView } from "./components/SettingsView";
+import { Sidebar } from "./components/Sidebar";
+import { SkillsView } from "./components/SkillsView";
+import { TasksView } from "./components/TasksView";
+import { ToolsView } from "./components/ToolsView";
+import type {
+  ActivityReceipt,
+  ChatMessage,
+  HostMeta,
+  McpConnector,
+  PendingApproval,
+  PresetsResponse,
+  SkillItem,
+  TaskItem,
+  ViewId,
+} from "./types";
+
+const VIEW_TITLES: Record<ViewId, string> = {
+  chat: "Life Agent",
+  tasks: "Life Agent",
+  calendar: "Life Agent",
+  approvals: "Needs You",
+  memory: "Shared Memory",
+  skills: "Skills",
+  tools: "Tools",
+  personality: "Personality",
+  models: "Models",
+  activity: "Activity",
+  settings: "Settings",
+};
+
+const AGENT_TABS: Array<{ id: ViewId; label: string }> = [
+  { id: "chat", label: "Chat" },
+  { id: "tasks", label: "Tasks" },
+  { id: "calendar", label: "Calendar" },
+];
+
+function timeNow(): string {
+  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+export function App() {
+  const [authState, setAuthState] = useState<"checking" | "signed_out" | "signed_in">("checking");
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<ViewId>("chat");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  const [meta, setMeta] = useState<HostMeta | null>(null);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [approvals, setApprovals] = useState<PendingApproval[]>([]);
+  const [activity, setActivity] = useState<ActivityReceipt[]>([]);
+  const [skills, setSkills] = useState<SkillItem[]>([]);
+  const [connectors, setConnectors] = useState<McpConnector[]>([]);
+  const [presets, setPresets] = useState<PresetsResponse | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sending, setSending] = useState(false);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [metaData, tasksData, appData, actData, skData, conData, prData] = await Promise.all([
+        api.getMeta(),
+        api.getTasks(),
+        api.getApprovals(),
+        api.getActivity(),
+        api.getSkills(),
+        api.getConnectors(),
+        api.getPresets(),
+      ]);
+      setMeta(metaData);
+      setTasks(tasksData.tasks);
+      setApprovals(appData.pending);
+      setActivity(actData.activity);
+      setSkills(skData.skills);
+      setConnectors(conData.connectors);
+      setPresets(prData);
+      setAuthState("signed_in");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthState("signed_out");
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  async function handleLogin(token: string) {
+    setLoginError(null);
+    try {
+      await api.login(token);
+      await refreshAll();
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "Sign-in failed.");
+    }
+  }
+
+  async function handleLogout() {
+    await api.logout().catch(() => {});
+    setAuthState("signed_out");
+    setMessages([]);
+    setTasks([]);
+    setApprovals([]);
+    setActivity([]);
+    setSkills([]);
+    setConnectors([]);
+    setPresets(null);
+    setMeta(null);
+  }
+
+  async function handleSend(text: string, mode: "preview" | "execute") {
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      text,
+      mode,
+      timestamp: timeNow(),
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setSending(true);
+    try {
+      const res = await api.submitRequest(text, mode);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          text: res.result.reply,
+          mode,
+          status: res.result.status,
+          approval_id: res.approval_id,
+          revision: res.revision,
+          timestamp: timeNow(),
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}`,
+          role: "error",
+          text: err instanceof Error ? err.message : "Request failed.",
+          timestamp: timeNow(),
+        },
+      ]);
+    } finally {
+      setSending(false);
+      await refreshAll();
+    }
+  }
+
+  async function handleDecide(
+    approvalId: string,
+    revision: number,
+    decision: "approve" | "decline",
+  ) {
+    try {
+      const res = await api.decideApproval(approvalId, revision, decision);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `d-${Date.now()}`,
+          role: "assistant",
+          text: res.result.reply,
+          status: res.result.status,
+          timestamp: timeNow(),
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `de-${Date.now()}`,
+          role: "error",
+          text: err instanceof Error ? err.message : "Decision failed.",
+          timestamp: timeNow(),
+        },
+      ]);
+    } finally {
+      await refreshAll();
+    }
+  }
+
+  async function handlePresetChange(presetId: string, tone: string) {
+    await api.updatePreset(presetId, tone);
+    await refreshAll();
+  }
+
+  async function handleDisconnect(connectorId: string) {
+    await api.disconnectConnector(connectorId);
+    await refreshAll();
+  }
+
+  if (authState === "checking") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#0e1e37] text-xs text-[#8fa7c7]">
+        Connecting to local host...
+      </div>
+    );
+  }
+
+  if (authState === "signed_out") {
+    return <LoginScreen onLogin={handleLogin} error={loginError} />;
+  }
+
+  const inAgent = activeView === "chat" || activeView === "tasks" || activeView === "calendar";
+
+  return (
+    <div className="h-screen flex bg-[#0e1e37] text-[#f3f6fa] overflow-hidden">
+      {sidebarOpen && (
+        <Sidebar
+          activeView={activeView}
+          onSelect={setActiveView}
+          onCollapse={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="h-14 shrink-0 border-b border-[#213a5e] bg-[#0a1629]/80 px-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            {!sidebarOpen && (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Show sidebar"
+                title="Show sidebar"
+                className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] text-[#9cb2ce] hover:text-[#fdd48e] transition shrink-0"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            )}
+            <h1 className="text-sm font-semibold text-[#f3f6fa] truncate">
+              {VIEW_TITLES[activeView]}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveView("memory")}
+              aria-label="Shared Memory"
+              title="Shared Memory"
+              className={`inline-flex items-center justify-center h-8 w-8 rounded-lg border transition ${
+                activeView === "memory"
+                  ? "border-[#2f7077] bg-[#2f7077]/30 text-[#fdd48e]"
+                  : "border-[#213a5e] bg-[#132642] hover:border-[#2f7077] text-[#9cb2ce] hover:text-[#f3f6fa]"
+              }`}
+            >
+              <Brain className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveView("approvals")}
+              aria-label={
+                approvals.length > 0
+                  ? `Needs You: ${approvals.length} pending`
+                  : "Needs You: no pending approvals"
+              }
+              title={
+                approvals.length > 0
+                  ? `${approvals.length} pending approval(s)`
+                  : "No pending approvals"
+              }
+              className={`relative inline-flex items-center justify-center h-8 w-8 rounded-lg border transition ${
+                activeView === "approvals"
+                  ? "border-[#2f7077] bg-[#2f7077]/30 text-[#fdd48e]"
+                  : "border-[#213a5e] bg-[#132642] hover:border-[#2f7077] text-[#9cb2ce] hover:text-[#f3f6fa]"
+              }`}
+            >
+              <Bell className="h-4 w-4" />
+              {approvals.length > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#fdd48e] text-[#0e1e37] text-[10px] font-bold flex items-center justify-center leading-none">
+                  {approvals.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] px-2.5 py-1.5 text-xs text-[#9cb2ce] hover:text-[#f3f6fa] transition"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign out
+            </button>
+          </div>
+        </header>
+
+        {inAgent && (
+          <div className="shrink-0 border-b border-[#213a5e] bg-[#0a1629]/45 px-6 flex gap-2">
+            {AGENT_TABS.map((tab) => {
+              const isActive = activeView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveView(tab.id)}
+                  className={`px-3 py-2.5 text-xs font-medium border-b-2 transition ${
+                    isActive
+                      ? "border-[#fdd48e] text-[#f3f6fa]"
+                      : "border-transparent text-[#8fa7c7] hover:text-[#f3f6fa]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <main className="flex-1 overflow-y-auto">
+          {activeView === "chat" && (
+            <ChatView
+              messages={messages}
+              pendingApprovals={approvals}
+              meta={meta}
+              sending={sending}
+              onSend={handleSend}
+              onDecide={handleDecide}
+            />
+          )}
+          {activeView === "tasks" && (
+            <TasksView tasks={tasks} onGoToChat={() => setActiveView("chat")} />
+          )}
+          {activeView === "calendar" && (
+            <CalendarView onOpenTools={() => setActiveView("tools")} />
+          )}
+          {activeView === "approvals" && (
+            <ApprovalsView approvals={approvals} onDecide={handleDecide} />
+          )}
+          {activeView === "memory" && <MemoryView meta={meta} />}
+          {activeView === "skills" && <SkillsView skills={skills} />}
+          {activeView === "tools" && (
+            <ToolsView connectors={connectors} onDisconnect={handleDisconnect} />
+          )}
+          {activeView === "personality" && (
+            <PersonalityView presets={presets} onChangePreset={handlePresetChange} />
+          )}
+          {activeView === "models" && <ModelsView meta={meta} />}
+          {activeView === "activity" && <ActivityView activity={activity} />}
+          {activeView === "settings" && <SettingsView meta={meta} onLogout={handleLogout} />}
+        </main>
+      </div>
+    </div>
+  );
+}

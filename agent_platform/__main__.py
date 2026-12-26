@@ -381,6 +381,20 @@ def _handle_serve(args: argparse.Namespace) -> int:
             except MemoryBackendError as exc:
                 print(f"Memory backend degraded (continuing without Mem0): {exc}", flush=True)
 
+        active_model_label = (
+            f"Google Gemini ({model_name})" if selected_model is not None else "scripted (offline)"
+        )
+        notifications_configured = bool(os.environ.get("APPRISE_URL", "").strip())
+        configured_providers = tuple(
+            name
+            for name, env_var in (
+                ("google", "GOOGLE_API_KEY"),
+                ("openai", "OPENAI_API_KEY"),
+                ("anthropic", "ANTHROPIC_API_KEY"),
+                ("ollama", "OLLAMA_BASE_URL"),
+            )
+            if os.environ.get(env_var, "").strip()
+        )
         app = create_app(
             engine=engine,
             checkpoints_path=checkpoints_db,
@@ -389,6 +403,10 @@ def _handle_serve(args: argparse.Namespace) -> int:
             model=selected_model,
             memory=selected_memory,
             privacy_policy=privacy_policy,
+            model_name=active_model_label,
+            memory_mode="mem0" if selected_memory is not None else "fake",
+            notifications_configured=notifications_configured,
+            configured_providers=configured_providers,
         )
         url_host = f"[{host}]" if ":" in host else host
         print(f"Life Agent UI: http://{url_host}:{args.port}", flush=True)
