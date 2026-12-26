@@ -1,6 +1,5 @@
 import {
   Activity,
-  Cpu,
   Layers,
   PanelLeftClose,
   Plug,
@@ -17,7 +16,7 @@ interface SidebarProps {
   onCollapse: () => void;
 }
 
-const AGENT_VIEWS: ReadonlySet<ViewId> = new Set(["chat", "tasks", "calendar"]);
+const AGENT_VIEWS: ReadonlySet<ViewId> = new Set(["chat", "tasks", "calendar", "plans"]);
 
 export function Sidebar({ activeView, onSelect, onCollapse }: SidebarProps) {
   const inLifeAgent = AGENT_VIEWS.has(activeView);
@@ -82,10 +81,6 @@ export function Sidebar({ activeView, onSelect, onCollapse }: SidebarProps) {
           >
             <Smile className={`h-4 w-4 shrink-0 ${activeView === "personality" ? "text-[#fdd48e]" : ""}`} />
             <span className="flex-1 text-left">Personality</span>
-          </button>
-          <button type="button" onClick={() => onSelect("models")} className={itemClass(activeView === "models")}>
-            <Cpu className={`h-4 w-4 shrink-0 ${activeView === "models" ? "text-[#fdd48e]" : ""}`} />
-            <span className="flex-1 text-left">Models</span>
           </button>
           <button type="button" onClick={() => onSelect("activity")} className={itemClass(activeView === "activity")}>
             <Activity className={`h-4 w-4 shrink-0 ${activeView === "activity" ? "text-[#fdd48e]" : ""}`} />

@@ -8,8 +8,8 @@ import { ChatView } from "./components/ChatView";
 import { LoginScreen } from "./components/LoginScreen";
 import { MemoryView } from "./components/MemoryView";
 import { MobileNav } from "./components/MobileNav";
-import { ModelsView } from "./components/ModelsView";
 import { PersonalityView } from "./components/PersonalityView";
+import { PlansView } from "./components/PlansView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { SkillsView } from "./components/SkillsView";
@@ -20,6 +20,7 @@ import type {
   ChatMessage,
   HostMeta,
   McpConnector,
+  ModelsOverview,
   PendingApproval,
   PresetsResponse,
   SkillItem,
@@ -31,12 +32,12 @@ const VIEW_TITLES: Record<ViewId, string> = {
   chat: "Life Agent",
   tasks: "Life Agent",
   calendar: "Life Agent",
+  plans: "Life Agent",
   approvals: "Needs You",
   memory: "Shared Memory",
   skills: "Skills",
   tools: "Tools",
   personality: "Personality",
-  models: "Models",
   activity: "Activity",
   settings: "Settings",
 };
@@ -45,6 +46,7 @@ const AGENT_TABS: Array<{ id: ViewId; label: string }> = [
   { id: "chat", label: "Chat" },
   { id: "tasks", label: "Tasks" },
   { id: "calendar", label: "Calendar" },
+  { id: "plans", label: "Reminders & Goals" },
 ];
 
 function timeNow(): string {
@@ -52,13 +54,20 @@ function timeNow(): string {
 }
 
 export function App() {
+  const initialCalendarConnection = new URLSearchParams(window.location.search).get(
+    "calendar_connection",
+  );
   const [authState, setAuthState] = useState<"checking" | "signed_out" | "signed_in">("checking");
   const [loginError, setLoginError] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<ViewId>("chat");
+  const [activeView, setActiveView] = useState<ViewId>(
+    initialCalendarConnection ? "tools" : "chat",
+  );
+  const [calendarConnectionNotice] = useState<string | null>(initialCalendarConnection);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
   const [meta, setMeta] = useState<HostMeta | null>(null);
+  const [models, setModels] = useState<ModelsOverview | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [activity, setActivity] = useState<ActivityReceipt[]>([]);
@@ -70,16 +79,19 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [metaData, tasksData, appData, actData, skData, conData, prData] = await Promise.all([
-        api.getMeta(),
-        api.getTasks(),
-        api.getApprovals(),
-        api.getActivity(),
-        api.getSkills(),
-        api.getConnectors(),
-        api.getPresets(),
-      ]);
+      const [metaData, modelsData, tasksData, appData, actData, skData, conData, prData] =
+        await Promise.all([
+          api.getMeta(),
+          api.getModels(),
+          api.getTasks(),
+          api.getApprovals(),
+          api.getActivity(),
+          api.getSkills(),
+          api.getConnectors(),
+          api.getPresets(),
+        ]);
       setMeta(metaData);
+      setModels(modelsData);
       setTasks(tasksData.tasks);
       setApprovals(appData.pending);
       setActivity(actData.activity);
@@ -97,6 +109,18 @@ export function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (!initialCalendarConnection) return;
+    const params = new URLSearchParams(window.location.search);
+    params.delete("calendar_connection");
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
+    );
+  }, [initialCalendarConnection]);
 
   async function handleLogin(token: string) {
     setLoginError(null);
@@ -119,6 +143,7 @@ export function App() {
     setConnectors([]);
     setPresets(null);
     setMeta(null);
+    setModels(null);
   }
 
   async function handleSend(text: string, mode: "preview" | "execute") {
@@ -204,6 +229,17 @@ export function App() {
     await refreshAll();
   }
 
+  async function handleDisconnectGoogleAccount() {
+    await api.disconnectGoogleAccount();
+    await refreshAll();
+  }
+
+  async function handleConnectGoogleService(connectorId: string) {
+    const { authorization_url } = await api.connectGoogleService(connectorId);
+    if (authorization_url) window.location.assign(authorization_url);
+    else await refreshAll();
+  }
+
   if (authState === "checking") {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#0e1e37] text-xs text-[#8fa7c7]">
@@ -216,7 +252,11 @@ export function App() {
     return <LoginScreen onLogin={handleLogin} error={loginError} />;
   }
 
-  const inAgent = activeView === "chat" || activeView === "tasks" || activeView === "calendar";
+  const inAgent =
+    activeView === "chat" ||
+    activeView === "tasks" ||
+    activeView === "calendar" ||
+    activeView === "plans";
 
   return (
     <div className="h-dvh flex bg-[#0e1e37] text-[#f3f6fa] overflow-hidden">
@@ -330,31 +370,51 @@ export function App() {
               messages={messages}
               pendingApprovals={approvals}
               meta={meta}
+              models={models}
               sending={sending}
               onSend={handleSend}
               onDecide={handleDecide}
+              onRefreshModels={refreshAll}
+              onOpenSettings={() => setActiveView("settings")}
             />
           )}
           {activeView === "tasks" && (
-            <TasksView tasks={tasks} onGoToChat={() => setActiveView("chat")} />
+            <TasksView
+              tasks={tasks}
+              onRefresh={refreshAll}
+              onGoToChat={() => setActiveView("chat")}
+            />
           )}
           {activeView === "calendar" && (
             <CalendarView onOpenTools={() => setActiveView("tools")} />
           )}
+          {activeView === "plans" && <PlansView />}
           {activeView === "approvals" && (
             <ApprovalsView approvals={approvals} onDecide={handleDecide} />
           )}
           {activeView === "memory" && <MemoryView meta={meta} />}
           {activeView === "skills" && <SkillsView skills={skills} />}
           {activeView === "tools" && (
-            <ToolsView connectors={connectors} onDisconnect={handleDisconnect} />
+            <ToolsView
+              connectors={connectors}
+              connectionNotice={calendarConnectionNotice}
+              onConnectGoogleService={handleConnectGoogleService}
+              onDisconnectGoogleAccount={handleDisconnectGoogleAccount}
+              onDisconnect={handleDisconnect}
+            />
           )}
           {activeView === "personality" && (
             <PersonalityView presets={presets} onChangePreset={handlePresetChange} />
           )}
-          {activeView === "models" && <ModelsView meta={meta} />}
           {activeView === "activity" && <ActivityView activity={activity} />}
-          {activeView === "settings" && <SettingsView meta={meta} onLogout={handleLogout} />}
+          {activeView === "settings" && (
+            <SettingsView
+              meta={meta}
+              models={models}
+              onRefresh={refreshAll}
+              onLogout={handleLogout}
+            />
+          )}
         </main>
 
         <MobileNav

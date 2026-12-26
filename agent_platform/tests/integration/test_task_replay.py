@@ -72,7 +72,13 @@ def test_double_approve_restart_replay_and_key_conflict(tmp_path: Path) -> None:
     engine = create_host_engine(db_path)
     try:
         with engine.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
 
         req, prop = _make_req_and_proposal()
         reg = register_request_operation(engine, req, prop, now=BASE_TIME)  # type: ignore[arg-type]
@@ -164,7 +170,13 @@ def test_crash_during_local_write_rolls_back_atomically(
     engine = create_host_engine(db_path)
     try:
         with engine.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
 
         req, prop = _make_req_and_proposal(request_key="rk-crash")
         reg = register_request_operation(engine, req, prop, now=BASE_TIME)  # type: ignore[arg-type]
@@ -215,7 +227,13 @@ def test_user_isolation_blocks_cross_user_reads(tmp_path: Path) -> None:
     engine = create_host_engine(db_path)
     try:
         with engine.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
             seed_local_task_policy(conn, tenant_id="local", user_id="user-b", now=BASE_TIME)
 
         req, prop = _make_req_and_proposal(user_id="user-a", request_key="rk-priv")

@@ -151,7 +151,7 @@ def build_life_agent_graph(
             return "execute"
         if state.get("op_state") in {"declined", "cancelled", "superseded", "verified"}:
             return "execute"
-        if state.get("policy") == "needs_approval" and state.get("op_state") == "needs_approval":
+        if state.get("op_state") == "needs_approval":
             return "review_gate"
         return "execute"
 

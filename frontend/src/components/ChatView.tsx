@@ -1,25 +1,34 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, Mic, PhoneOff, Send, ShieldAlert, X } from "lucide-react";
+import { Check, Mic, Phone, PhoneOff, Send, ShieldAlert, Square, Volume2, X } from "lucide-react";
 import { Room, RoomEvent, Track } from "livekit-client";
 import { api } from "../api";
-import type { ChatMessage, HostMeta, PendingApproval } from "../types";
+import { useVoiceMessage } from "../hooks/useVoiceMessage";
+import { useSpeechPlayback } from "../hooks/useSpeechPlayback";
+import { ModelPicker } from "./ModelPicker";
+import type { ChatMessage, HostMeta, ModelsOverview, PendingApproval } from "../types";
 
 interface ChatViewProps {
   messages: ChatMessage[];
   pendingApprovals: PendingApproval[];
   meta: HostMeta | null;
+  models: ModelsOverview | null;
   sending: boolean;
   onSend: (text: string, mode: "preview" | "execute") => Promise<void>;
   onDecide: (approvalId: string, revision: number, decision: "approve" | "decline") => Promise<void>;
+  onRefreshModels: () => Promise<void>;
+  onOpenSettings: () => void;
 }
 
 export function ChatView({
   messages,
   pendingApprovals,
   meta,
+  models,
   sending,
   onSend,
   onDecide,
+  onRefreshModels,
+  onOpenSettings,
 }: ChatViewProps) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"preview" | "execute">("preview");
@@ -27,11 +36,19 @@ export function ChatView({
     "idle" | "consent" | "connecting" | "waiting_agent" | "live"
   >("idle");
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const playback = useSpeechPlayback();
+  const voiceMessage = useVoiceMessage(async (transcript, submit) => {
+    const combined = [text.trim(), transcript.trim()].filter(Boolean).join(" ");
+    if (submit) { setText(""); await onSend(combined, mode); }
+    else setText(combined);
+  });
   const roomRef = useRef<Room | null>(null);
+  const callGeneration = useRef(0);
   const audioHostRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
+      callGeneration.current++;
       if (roomRef.current) {
         void roomRef.current.disconnect();
         roomRef.current = null;
@@ -40,11 +57,15 @@ export function ChatView({
   }, []);
 
   async function startVoiceCall() {
+    const attempt = ++callGeneration.current;
+    playback.stop();
     setVoiceError(null);
     setVoiceState("connecting");
     try {
       const bundle = await api.getVoiceToken(true);
+      if (attempt !== callGeneration.current) return;
       const room = new Room();
+      roomRef.current = room;
       room.on(RoomEvent.ParticipantConnected, () => {
         setVoiceState("live");
       });
@@ -59,6 +80,7 @@ export function ChatView({
         track.detach().forEach((el) => el.remove());
       });
       room.on(RoomEvent.Disconnected, () => {
+        if (roomRef.current !== room) return;
         if (audioHostRef.current) {
           audioHostRef.current.innerHTML = "";
         }
@@ -66,10 +88,13 @@ export function ChatView({
         setVoiceState("idle");
       });
       await room.connect(bundle.url, bundle.token);
+      if (attempt !== callGeneration.current) { await room.disconnect(); return; }
       await room.localParticipant.setMicrophoneEnabled(true);
+      if (attempt !== callGeneration.current) { await room.disconnect(); return; }
       roomRef.current = room;
       setVoiceState(room.remoteParticipants.size > 0 ? "live" : "waiting_agent");
     } catch (err) {
+      if (attempt !== callGeneration.current) return;
       if (roomRef.current) {
         await roomRef.current.disconnect();
         roomRef.current = null;
@@ -80,6 +105,7 @@ export function ChatView({
   }
 
   async function endVoiceCall() {
+    callGeneration.current++;
     const room = roomRef.current;
     if (room) {
       try {
@@ -99,6 +125,7 @@ export function ChatView({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (voiceMessage.state === "recording") { voiceMessage.stop(true); return; }
     const cleaned = text.trim();
     if (!cleaned || sending) return;
     setText("");
@@ -115,7 +142,7 @@ export function ChatView({
             <h2 className="text-base font-medium text-[#f3f6fa] mb-1">Start a conversation</h2>
             <p className="text-xs text-[#8fa7c7] max-w-md mx-auto">
               Use <span className="text-[#f3f6fa] font-medium">Preview</span> to draft without saving, or{" "}
-              <span className="text-[#fdd48e] font-medium">Execute</span> to ask for approval before saving.
+              <span className="text-[#fdd48e] font-medium">Execute</span> to run permitted actions. Some actions need approval.
             </p>
           </div>
         )}
@@ -135,6 +162,16 @@ export function ChatView({
               }`}
             >
               <div>{msg.text}</div>
+              {msg.role === "assistant" && (
+                <button type="button" onClick={() => void playback.play(msg.id, msg.text)}
+                  disabled={!meta?.speech_configured || msg.text.length > 2000 || voiceMessage.state !== "idle" || voiceState !== "idle"}
+                  aria-label={playback.activeId === msg.id ? "Stop spoken reply" : "Play spoken reply"}
+                  title={meta?.speech_configured ? "Play reply aloud (optional)" : "Set up local speech to enable playback"}
+                  className="mt-2 inline-flex gap-1 items-center text-xs text-[#9cb2ce] disabled:opacity-40">
+                  {playback.activeId === msg.id ? <Square className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                  {playback.activeId === msg.id ? (playback.loading ? "Preparing… Stop" : "Stop") : "Listen"}
+                </button>
+              )}
               <div className="mt-1.5 flex items-center gap-3 text-[11px] text-[#8fa7c7]">
                 <span className="tabular-nums">{msg.timestamp}</span>
                 {msg.mode && <span className="capitalize">{msg.mode}</span>}
@@ -192,6 +229,16 @@ export function ChatView({
         )}
       </div>
 
+      {(voiceMessage.error || playback.error) && (
+        <p role="alert" className="px-4 py-2 text-xs text-red-200">{voiceMessage.error || playback.error}</p>
+      )}
+      {voiceMessage.state !== "idle" && (
+        <div role="status" className="px-4 py-2 flex gap-3 items-center text-xs text-[#fdd48e]">
+          <span>{voiceMessage.state === "recording" ? "Recording — up to 60 seconds" : voiceMessage.state === "starting" ? "Opening microphone…" : "Transcribing…"}</span>
+          {voiceMessage.state === "recording" && <button type="button" onClick={() => voiceMessage.stop(false)}>Stop &amp; review</button>}
+          <button type="button" onClick={voiceMessage.cancel}>Cancel</button>
+        </div>
+      )}
       <form
         onSubmit={handleSubmit}
         className="border-t border-[#213a5e] bg-[#0a1629]/80 px-4 md:px-6 py-3 md:py-4 space-y-2.5"
@@ -199,7 +246,7 @@ export function ChatView({
         {voiceState === "consent" && (
           <div className="rounded-xl border border-[#2f7077] bg-[#132642] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-[#d6e2f0]">
-              Allow microphone for live voice? Nothing is recorded.
+              Allow microphone for live voice? This app does not save a recording.
             </span>
             <div className="flex gap-2">
               <button
@@ -287,26 +334,33 @@ export function ChatView({
             </button>
           </div>
 
-          {meta && (
-            <span className="text-[11px] text-[#6f89ab]">
-              {meta.model_name} ·{" "}
-              {meta.privacy_policy === "cloud_allowed" ? "Cloud AI" : "Private (offline)"}
-            </span>
-          )}
+          <ModelPicker
+            models={models}
+            privacyPolicy={meta?.privacy_policy ?? "local_only"}
+            onSelect={onRefreshModels}
+            onOpenSettings={onOpenSettings}
+          />
         </div>
 
         <div className="flex gap-2">
           <input
             type="text"
+            disabled={voiceMessage.state !== "idle"}
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={
               mode === "preview"
                 ? "Ask Life Agent to draft a task..."
-                : "Describe a task to save (asks approval first)..."
+                : "Describe a task to save..."
             }
             className="flex-1 min-w-0 rounded-xl border border-[#213a5e] bg-[#132642] px-4 py-2.5 text-sm text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-2 focus:ring-[#fdd48e]/60"
           />
+          <button type="button" onClick={() => { playback.stop(); void voiceMessage.start(); }}
+            disabled={sending || voiceMessage.state !== "idle" || voiceState !== "idle" || !meta?.speech_configured}
+            aria-label="Record voice message" title={meta?.speech_configured ? "Record a voice message" : "Set up local speech to enable voice messages"}
+            className="h-[42px] w-[42px] shrink-0 rounded-xl border border-[#213a5e] bg-[#132642] text-[#9cb2ce] inline-flex items-center justify-center disabled:opacity-40">
+            <Mic className="h-4 w-4" />
+          </button>
           {voiceState === "live" || voiceState === "waiting_agent" ? (
             <button
               type="button"
@@ -324,17 +378,17 @@ export function ChatView({
                 setVoiceError(null);
                 setVoiceState("consent");
               }}
-              disabled={voiceState === "connecting"}
-              aria-label="Start voice call"
-              title={meta?.voice_configured ? "Start voice call" : "Configure LiveKit in .env"}
+              disabled={voiceState === "connecting" || voiceMessage.state !== "idle" || !meta?.voice_configured}
+              aria-label="Start live conversation"
+              title={meta?.voice_configured ? "Start live conversation" : "Configure LiveKit in .env"}
               className="h-[42px] w-[42px] shrink-0 rounded-xl border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] text-[#9cb2ce] hover:text-[#fdd48e] inline-flex items-center justify-center transition disabled:opacity-50"
             >
-              <Mic className="h-4 w-4" />
+              <Phone className="h-4 w-4" />
             </button>
           )}
           <button
             type="submit"
-            disabled={sending || !text.trim()}
+            disabled={sending || (voiceMessage.state !== "idle" && voiceMessage.state !== "recording") || (!text.trim() && voiceMessage.state !== "recording")}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[#fdd48e] hover:bg-[#ffe0a8] disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2.5 text-sm font-semibold text-[#0e1e37] transition"
           >
             <Send className="h-4 w-4" />

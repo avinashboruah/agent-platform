@@ -2,12 +2,12 @@ export type ViewId =
   | "chat"
   | "tasks"
   | "calendar"
+  | "plans"
   | "approvals"
   | "memory"
   | "skills"
   | "tools"
   | "personality"
-  | "models"
   | "activity"
   | "settings";
 
@@ -21,6 +21,8 @@ export interface CalendarEventItem {
 
 export interface CalendarResponse {
   connected: boolean;
+  write_enabled?: boolean;
+  error?: string | null;
   date: string;
   timezone: string;
   events: CalendarEventItem[];
@@ -31,7 +33,48 @@ export interface TaskItem {
   title: string;
   timezone: string;
   status: string;
+  priority?: number;
+  notes?: string | null;
+  next_action?: string | null;
   version: number;
+}
+
+export interface ReminderItem {
+  reminder_id: string;
+  title: string;
+  message: string;
+  timezone: string;
+  scheduled_for: string;
+  local_time: string;
+  recurrence: "once" | "daily";
+  state: string;
+}
+
+export interface GoalItem {
+  goal_id: string;
+  title: string;
+  status: string;
+  target_date: string | null;
+}
+
+export interface RoutineItem {
+  routine_id: string;
+  title: string;
+  cadence: string;
+  status: string;
+}
+
+export interface HabitCheckinItem {
+  checkin_id: string;
+  routine_id: string;
+  local_date: string;
+  status: "done" | "skipped" | "missed";
+}
+
+export interface LifeRecordsResponse {
+  goals: GoalItem[];
+  routines: RoutineItem[];
+  checkins: HabitCheckinItem[];
 }
 
 export interface PendingApproval {
@@ -73,6 +116,8 @@ export interface McpConnector {
   requested_scopes: string[];
   setup_hint: string;
   status: "available" | "connected" | "disconnected" | "invalidated";
+  connected_account?: string | null;
+  connect_available?: boolean;
   tool_count: number;
   tools: string[];
   permissions_granted: number;
@@ -91,12 +136,41 @@ export interface PresetsResponse {
   available: PresetOption[];
 }
 
+export interface ModelProviderItem {
+  id: string;
+  name: string;
+  kind: "cloud" | "local" | "hybrid";
+  note: string;
+  installed: boolean;
+  install_hint: string;
+  connected: boolean;
+  credential_source: "env" | "keyring" | "none";
+  requires_api_key: boolean;
+  requires_base_url: boolean;
+  base_url: string;
+  default_model: string;
+  models: string[];
+  is_local: boolean;
+}
+
+export interface ActiveModelInfo {
+  provider_id: string;
+  model_name: string;
+  is_local: boolean;
+}
+
+export interface ModelsOverview {
+  active: ActiveModelInfo;
+  providers: ModelProviderItem[];
+}
+
 export interface HostMeta {
   model_name: string;
   privacy_policy: "local_only" | "cloud_allowed";
   memory_mode: string;
   notifications_configured: boolean;
   voice_configured?: boolean;
+  speech_configured?: boolean;
   configured_providers?: string[];
 }
 

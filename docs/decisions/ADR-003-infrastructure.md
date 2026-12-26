@@ -5,7 +5,7 @@
 | Status | Accepted |
 | Date | 2026-12-25 |
 | Related issues | [#8](https://github.com/avinashboruah/agent-platform/issues/8), [#19](https://github.com/avinashboruah/agent-platform/issues/19), [#23](https://github.com/avinashboruah/agent-platform/issues/23), [#30](https://github.com/avinashboruah/agent-platform/issues/30), [#56](https://github.com/avinashboruah/agent-platform/issues/56), [#69](https://github.com/avinashboruah/agent-platform/issues/69), [#76](https://github.com/avinashboruah/agent-platform/issues/76) |
-| Supersedes or superseded by | None |
+| Supersedes or superseded by | [ADR-004](ADR-004-hosted-user-connections.md) replaces the keyring-only choice for hosted provider connections. Local standalone mode remains on keyring. |
 
 ## Context
 
@@ -20,7 +20,7 @@ A reminder must survive a closed voice session and respect a cancellation after 
 | Scheduling | [APScheduler 3.x](https://apscheduler.readthedocs.io/en/3.x/userguide.html) handles triggers and recurrence without a custom timer loop. | [Multiple processes sharing a job store](https://apscheduler.readthedocs.io/en/3.x/faq.html) risk missed or duplicate executions. |
 | Delivery | [Apprise](https://github.com/caronc/apprise) provides a common interface for Telegram, ntfy and email. | Verify each channel's delivery evidence. Browser Web Push needs a separate compatibility test. |
 | External tools | The [official MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) handles protocol clients. | Keep local tools native. Defer a separate FastMCP dependency until a server use case requires it. |
-| Credentials | [keyring](https://keyring.readthedocs.io/en/latest/) delegates secret storage to the operating system. | Defer a custom vault. Consider [cryptography AESGCM](https://cryptography.io/en/latest/hazmat/primitives/aead/) only after reviewing key custody, rotation and recovery. |
+| Local credentials | [keyring](https://keyring.readthedocs.io/en/latest/) delegates secret storage to the operating system. | Hosted per-user provider tokens are covered by [ADR-004](ADR-004-hosted-user-connections.md). |
 | Search | [FTS5](https://www.sqlite.org/fts5.html) can rank operational keywords if needed. | Avoid custom scoring and a second copy of [Mem0](ADR-002-mem0.md) records. |
 | Verification | [pytest](https://docs.pytest.org/en/stable/) fixtures isolate clocks, adapters and temporary stores. | Keep live-service tests opt-in. |
 

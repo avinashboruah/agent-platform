@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -64,6 +65,10 @@ class LocalHostBridge:
         now = self._clock()
         reg = register_request_operation(self._engine, request, proposal, now=now)
         op = reg.operation
+        raw_sources = json.loads(op.sources_json)
+        op_sources = (
+            tuple(str(item) for item in raw_sources) if isinstance(raw_sources, list) else ()
+        )
         with self._engine.connect() as conn:
             policy = evaluate_policy(
                 conn,
@@ -72,6 +77,8 @@ class LocalHostBridge:
                 agent_id=op.agent_id,
                 account_id=op.account_id,
                 tool_name=op.tool_name,
+                sources=op_sources,
+                request_source=request.source,
             )
             existing_receipt = get_latest_receipt_conn(
                 conn,

@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Engine, and_, select
+from starlette.concurrency import run_in_threadpool
 
 from agent_platform.adapters.livekit.session import VoiceConsent
 from agent_platform.adapters.livekit.token import (
@@ -22,20 +25,30 @@ from agent_platform.adapters.livekit.token import (
 )
 from agent_platform.adapters.models.google_genai import ModelProviderError
 from agent_platform.adapters.models.policy_guard import ModelDisclosureError
+from agent_platform.adapters.models.registry import ModelSettingsStore
+from agent_platform.adapters.speech.service import LocalSpeechWorker, SpeechBackend
 from agent_platform.agents.life_agent.agent import TaskModel
 from agent_platform.host.api.auth import (
     SESSION_COOKIE_NAME,
     SessionStore,
     authenticate_request,
+    is_allowed_origin,
     require_admin,
     require_json_and_origin,
     require_origin_only,
 )
 from agent_platform.host.api.events import EventLog, format_sse
+from agent_platform.host.api.models_routes import models_router
 from agent_platform.host.api.presets import CURATED_PRESETS, PresetId, PresetStore, ToneMode
+from agent_platform.host.api.speech import speech_router
 from agent_platform.host.approvals.service import ApprovalDecision, cancel_operation
+from agent_platform.host.connections.contracts import ConnectionServiceError
+from agent_platform.host.connections.service import OAuthConnectionService
+from agent_platform.host.connections.workspace import WorkspaceConnections
+from agent_platform.host.connections.workspace_catalog import WORKSPACE_SERVICES
 from agent_platform.host.errors import HostError, NotFoundError, PermissionDeniedError
 from agent_platform.host.mcp.registry import McpRegistry
+from agent_platform.host.mcp.workspace import WorkspaceMcpClient, WorkspaceMcpError
 from agent_platform.host.memory.fake import MemoryProvider
 from agent_platform.host.memory.service import (
     DeletionJournal,
@@ -44,9 +57,31 @@ from agent_platform.host.memory.service import (
     MemoryBackendError,
 )
 from agent_platform.host.runtime import resume_life_agent_approval, run_life_agent_request
+from agent_platform.host.scheduler.reminders import (
+    cancel_reminder,
+    create_reminder,
+    list_reminders,
+)
 from agent_platform.host.skills.loader import SkillManager, SkillValidationError
 from agent_platform.host.storage.schema import approvals, operations, receipts
-from agent_platform.host.tools.tasks import list_tasks
+from agent_platform.host.tools.life_records import (
+    CheckinStatus,
+    create_goal,
+    create_routine,
+    list_goals,
+    list_habit_checkins,
+    list_routines,
+    record_habit_checkin,
+)
+from agent_platform.host.tools.tasks import (
+    CompleteTaskArgs,
+    DeleteTaskArgs,
+    UpdateTaskArgs,
+    complete_task_conn,
+    delete_task_conn,
+    list_tasks,
+    update_task_conn,
+)
 from agent_platform.shared.contracts import ClientInput, HostContext, SafeError, bind_host_request
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -122,6 +157,58 @@ class MemoryRevokeShareBody(_StrictBody):
     target_agent_id: str = Field(min_length=1, max_length=128)
 
 
+class TaskUpdateBody(_StrictBody):
+    expected_version: int = Field(ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    priority: int | None = Field(default=None, ge=1, le=5)
+    notes: str | None = Field(default=None, max_length=2000)
+    next_action: str | None = Field(default=None, max_length=300)
+
+
+class TaskCompleteBody(_StrictBody):
+    expected_version: int = Field(ge=1)
+
+
+class ReminderCreateBody(_StrictBody):
+    title: str = Field(min_length=1, max_length=200)
+    message: str = Field(default="", max_length=1000)
+    scheduled_for: str = Field(min_length=1, max_length=64)
+    timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=128)
+    recurrence: Literal["once", "daily"] = "once"
+
+
+class GoalCreateBody(_StrictBody):
+    title: str = Field(min_length=1, max_length=200)
+    target_date: str | None = Field(default=None, max_length=32)
+
+
+class RoutineCreateBody(_StrictBody):
+    title: str = Field(min_length=1, max_length=200)
+    cadence: str = Field(default="daily", min_length=1, max_length=64)
+
+
+class HabitCheckinBody(_StrictBody):
+    local_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    status: CheckinStatus
+    note: str | None = Field(default=None, max_length=500)
+
+
+class CalendarCreateBody(_StrictBody):
+    summary: str = Field(min_length=1, max_length=200)
+    start_iso: str = Field(min_length=1, max_length=64)
+    end_iso: str = Field(min_length=1, max_length=64)
+    timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=128)
+    confirmed: bool
+
+
+class CalendarMoveBody(_StrictBody):
+    expected_etag: str = Field(min_length=1, max_length=256)
+    new_start_iso: str = Field(min_length=1, max_length=64)
+    new_end_iso: str = Field(min_length=1, max_length=64)
+    timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=128)
+    confirmed: bool
+
+
 class VoiceTokenBody(_StrictBody):
     media_consent: bool
     raw_recording: bool = False
@@ -149,9 +236,43 @@ def create_app(
     notifications_configured: bool = False,
     voice_configured: bool | None = None,
     configured_providers: tuple[str, ...] = (),
+    google_connections: OAuthConnectionService | None = None,
+    workspace_mcp: WorkspaceMcpClient | None = None,
+    speech_backend: SpeechBackend | None = None,
 ) -> FastAPI:
     """Create the local-first FastAPI host application."""
-    app = FastAPI(title="Agent Platform Host", version="0.1.0", docs_url=None, redoc_url=None)
+    speech = speech_backend or LocalSpeechWorker.from_environment()
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        try:
+            yield
+        finally:
+            await speech.close()
+
+    app = FastAPI(
+        title="Agent Platform Host",
+        version="0.1.0",
+        docs_url=None,
+        redoc_url=None,
+        lifespan=lifespan,
+    )
+    app.include_router(speech_router(speech, sessions, allowed_origins))
+    model_store = ModelSettingsStore(checkpoints_path.parent / "model_settings.json")
+    app.include_router(
+        models_router(
+            store=model_store,
+            sessions=sessions,
+            allowed_origins=allowed_origins,
+            privacy_policy=privacy_policy,
+            fallback_model_name=model_name,
+        )
+    )
+    workspace = (
+        WorkspaceConnections(engine, google_connections, workspace_mcp or WorkspaceMcpClient())
+        if google_connections
+        else None
+    )
     skill_mgr = skills or SkillManager(allowlist={})
     mcp_mgr = mcp_registry or McpRegistry()
     mem_svc = memory_service or HostMemoryService(
@@ -222,16 +343,22 @@ def create_app(
 
     @app.get("/api/meta")
     async def meta(request: Request) -> dict[str, Any]:
-        authenticate_request(request, sessions)
+        principal = authenticate_request(request, sessions)
+        overview = model_store.list_overview(
+            principal.tenant_id,
+            principal.user_id,
+            fallback_model_name=model_name,
+        )
         return {
-            "model_name": model_name,
+            "model_name": overview["active"]["model_name"],
             "privacy_policy": privacy_policy,
             "memory_mode": memory_mode,
             "notifications_configured": notifications_configured,
             "voice_configured": (
                 is_voice_configured() if voice_configured is None else voice_configured
             ),
-            "configured_providers": list(configured_providers),
+            "configured_providers": [p["id"] for p in overview["providers"] if p["connected"]],
+            "speech_configured": speech.configured,
         }
 
     @app.post("/api/voice/token")
@@ -271,29 +398,164 @@ def create_app(
         date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
         timezone: str = Query(default="Asia/Kolkata", min_length=1, max_length=128),
     ) -> dict[str, Any]:
-        authenticate_request(request, sessions)
+        principal = authenticate_request(request, sessions)
+        if google_connections is None:
+            return {
+                "connected": False,
+                "write_enabled": False,
+                "error": "not_configured",
+                "date": date,
+                "timezone": timezone,
+                "events": [],
+            }
+        if (
+            workspace is None
+            or workspace.status(principal.tenant_id, principal.user_id, "google-calendar")["status"]
+            == "disconnected"
+        ):
+            return {
+                "connected": False,
+                "write_enabled": False,
+                "error": "not_connected",
+                "date": date,
+                "timezone": timezone,
+                "events": [],
+            }
         try:
-            from googleapiclient.discovery import build
+            from agent_platform.adapters.calendar.workspace_calendar import read_calendar_day
 
-            from agent_platform.adapters.calendar.google_calendar_auth import (
-                load_google_calendar_credentials,
+            payload = await read_calendar_day(
+                workspace, principal.tenant_id, principal.user_id, date, timezone
             )
-            from agent_platform.adapters.calendar.google_calendar_mcp import list_events_impl
-
-            creds = load_google_calendar_credentials()
-        except Exception:
-            return {"connected": False, "date": date, "timezone": timezone, "events": []}
-        try:
-            service = build("calendar", "v3", credentials=creds, cache_discovery=False)
-            payload = json.loads(list_events_impl(service, local_date=date, timezone=timezone))
+            return {"connected": True, "write_enabled": False, "error": None, **payload}
+        except WorkspaceMcpError, ValueError:
             return {
                 "connected": True,
-                "date": payload["date"],
-                "timezone": payload["timezone"],
-                "events": payload["events"],
+                "write_enabled": False,
+                "error": "calendar_unavailable",
+                "date": date,
+                "timezone": timezone,
+                "events": [],
             }
-        except Exception:
-            return {"connected": True, "date": date, "timezone": timezone, "events": []}
+
+    @app.post("/api/mcp/connectors/{connector_id}/connect")
+    async def start_google_connect(connector_id: str, request: Request) -> dict[str, Any]:
+        if connector_id not in WORKSPACE_SERVICES:
+            raise HTTPException(status_code=404, detail="Unknown Google service.")
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        session_token = request.cookies.get(SESSION_COOKIE_NAME)
+        origin = request.headers.get("origin")
+        if (
+            not session_token
+            or not origin
+            or not is_allowed_origin(origin, allowed_origins=allowed_origins)
+        ):
+            raise HTTPException(status_code=403, detail="Connect Google from a signed-in browser.")
+        if workspace is None:
+            raise HTTPException(status_code=503, detail="Google sign-in is not configured.")
+        account = workspace.oauth.status(tenant_id=principal.tenant_id, user_id=principal.user_id)
+        if set(WORKSPACE_SERVICES[connector_id].scopes).issubset(account["granted_scopes"]):
+            workspace.enable(principal.tenant_id, principal.user_id, connector_id)
+            ready = await workspace.verify(principal.tenant_id, principal.user_id, connector_id)
+            if not ready:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "Google sign-in is connected, but this MCP service is unavailable. "
+                        "Enable its API and MCP service in Google Cloud, then retry."
+                    ),
+                )
+            return {"authorization_url": None, "connected": True}
+        try:
+            authorization_url = workspace.start(
+                connector_id=connector_id,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                session_token=session_token,
+                return_origin=origin,
+            )
+        except ConnectionServiceError as exc:
+            raise HTTPException(status_code=503, detail=exc.args[0]) from exc
+        return {"authorization_url": authorization_url}
+
+    @app.get("/api/connections/google/callback")
+    async def finish_google_connect(request: Request) -> Response:
+        if google_connections is None:
+            raise HTTPException(
+                status_code=503, detail="Google Calendar is not configured on this host."
+            )
+        principal = authenticate_request(request, sessions)
+        session_token = request.cookies.get(SESSION_COOKIE_NAME)
+        state = request.query_params.get("state", "")
+        code = request.query_params.get("code", "")
+        provider_error = request.query_params.get("error", "")
+        if not session_token or not state or (not code and not provider_error):
+            raise HTTPException(status_code=400, detail="Invalid Google sign-in response.")
+        try:
+            pending = google_connections.consume_state(
+                state=state,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                session_token=session_token,
+            )
+        except ConnectionServiceError:
+            raise HTTPException(
+                status_code=400, detail="Google connection failed. Start again in Tools."
+            ) from None
+        if provider_error:
+            outcome = "denied"
+        else:
+            try:
+                assert workspace is not None
+                ready = await workspace.finish(pending, state, code)
+                outcome = "connected" if ready else "unavailable"
+            except ConnectionServiceError as exc:
+                logging.getLogger(__name__).warning("Google Calendar connect failed: %s", exc)
+                outcome = "failed"
+        return RedirectResponse(
+            url=f"{pending.return_origin}/?calendar_connection={outcome}",
+            status_code=303,
+        )
+
+    @app.post("/api/calendar/events")
+    async def create_calendar_event_route(request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        authenticate_request(request, sessions)
+        try:
+            body = CalendarCreateBody.model_validate(await request.json())
+        except (ValidationError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid calendar event payload.") from exc
+        if not body.confirmed:
+            raise HTTPException(
+                status_code=400, detail="Explicit confirmation (confirmed=true) is required."
+            )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Calendar writes are paused until host approval and retry protection are connected."
+            ),
+        )
+
+    @app.put("/api/calendar/events/{event_id}")
+    async def move_calendar_event_route(event_id: str, request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        authenticate_request(request, sessions)
+        try:
+            body = CalendarMoveBody.model_validate(await request.json())
+        except (ValidationError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid calendar move payload.") from exc
+        if not body.confirmed:
+            raise HTTPException(
+                status_code=400, detail="Explicit confirmation (confirmed=true) is required."
+            )
+        del event_id, body
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Calendar writes are paused until host approval and retry protection are connected."
+            ),
+        )
 
     @app.post("/api/auth/login")
     async def login(request: Request, response: Response) -> dict[str, str]:
@@ -311,7 +573,10 @@ def create_app(
             key=SESSION_COOKIE_NAME,
             value=session_token,
             httponly=True,
-            samesite="strict",
+            # Google returns to this app through a top-level cross-site GET.
+            # Lax sends the session cookie for that callback; state is one-use
+            # and bound to this browser session.
+            samesite="lax",
             secure=secure_cookies,
             path="/",
         )
@@ -352,11 +617,17 @@ def create_app(
         )
         host_req = bind_host_request(client_input, context, request_id=request_id)
         try:
+            active_model = model_store.resolve_active_model(
+                principal.tenant_id,
+                principal.user_id,
+                fallback_model=model,
+                privacy_policy=privacy_policy,
+            )
             outcome = run_life_agent_request(
                 engine=engine,
                 checkpoints_path=checkpoints_path,
                 request=host_req,
-                model=model,
+                model=active_model,
                 memory=memory,
                 clock=clock,
             )
@@ -531,6 +802,12 @@ def create_app(
             ) from exc
 
         try:
+            active_model = model_store.resolve_active_model(
+                principal.tenant_id,
+                principal.user_id,
+                fallback_model=model,
+                privacy_policy=privacy_policy,
+            )
             outcome = resume_life_agent_approval(
                 engine=engine,
                 checkpoints_path=checkpoints_path,
@@ -541,7 +818,7 @@ def create_app(
                 approval_id=approval_id,
                 expected_revision=body.expected_revision,
                 decision=body.decision,
-                model=model,
+                model=active_model,
                 memory=memory,
                 clock=clock,
             )
@@ -593,10 +870,286 @@ def create_app(
                     "title": t.title,
                     "timezone": t.timezone,
                     "status": t.status,
+                    "priority": t.priority,
+                    "notes": t.notes,
+                    "next_action": t.next_action,
                     "version": t.version,
                 }
                 for t in saved
             ]
+        }
+
+    @app.put("/api/tasks/{task_id}")
+    async def update_task_route(task_id: str, request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = TaskUpdateBody.model_validate(await request.json())
+            kwargs: dict[str, Any] = {
+                "task_id": task_id,
+                "expected_version": body.expected_version,
+            }
+            for fname in ("title", "priority", "notes", "next_action"):
+                if fname in body.model_fields_set:
+                    kwargs[fname] = getattr(body, fname)
+            args = UpdateTaskArgs(**kwargs)
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid task update payload.") from exc
+        with engine.begin() as conn:
+            updated = update_task_conn(
+                conn,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                args=args,
+                now=clock(),
+            )
+        if updated is None:
+            raise HTTPException(
+                status_code=409, detail="Task missing or version changed. Refresh and retry."
+            )
+        return {
+            "task_id": updated.task_id,
+            "title": updated.title,
+            "status": updated.status,
+            "priority": updated.priority,
+            "notes": updated.notes,
+            "next_action": updated.next_action,
+            "version": updated.version,
+        }
+
+    @app.post("/api/tasks/{task_id}/complete")
+    async def complete_task_route(task_id: str, request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = TaskCompleteBody.model_validate(await request.json())
+            args = CompleteTaskArgs(task_id=task_id, expected_version=body.expected_version)
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid complete payload.") from exc
+        with engine.begin() as conn:
+            done = complete_task_conn(
+                conn,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                args=args,
+                now=clock(),
+            )
+        if done is None:
+            raise HTTPException(
+                status_code=409, detail="Task missing or version changed. Refresh and retry."
+            )
+        return {"task_id": done.task_id, "status": done.status, "version": done.version}
+
+    @app.delete("/api/tasks/{task_id}")
+    async def delete_task_route(
+        task_id: str,
+        request: Request,
+        expected_version: int = Query(..., ge=1),
+        confirmed: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        if not confirmed:
+            raise HTTPException(
+                status_code=400, detail="Explicit confirmation (confirmed=true) is required."
+            )
+        args = DeleteTaskArgs(
+            task_id=task_id,
+            expected_version=expected_version,
+            confirmed=True,
+        )
+        with engine.begin() as conn:
+            deleted = delete_task_conn(
+                conn,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                args=args,
+                now=clock(),
+            )
+        if deleted is None:
+            raise HTTPException(
+                status_code=409, detail="Task missing or version changed. Refresh and retry."
+            )
+        return {"task_id": deleted.task_id, "deleted": True, "version": deleted.version}
+
+    @app.get("/api/reminders")
+    async def list_reminders_route(request: Request) -> dict[str, Any]:
+        principal = authenticate_request(request, sessions)
+        items = list_reminders(engine, tenant_id=principal.tenant_id, user_id=principal.user_id)
+        return {
+            "reminders": [
+                {
+                    "reminder_id": r.reminder_id,
+                    "title": r.title,
+                    "message": r.message,
+                    "timezone": r.timezone,
+                    "scheduled_for": r.scheduled_for,
+                    "local_time": r.local_time,
+                    "recurrence": r.recurrence,
+                    "state": r.state,
+                }
+                for r in items
+            ]
+        }
+
+    @app.post("/api/reminders")
+    async def create_reminder_route(request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = ReminderCreateBody.model_validate(await request.json())
+            scheduled_dt = datetime.fromisoformat(body.scheduled_for)
+            if scheduled_dt.tzinfo is None:
+                raise ValueError("scheduled_for must include timezone offset.")
+            rem = create_reminder(
+                engine,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                account_id=principal.account_id,
+                title=body.title,
+                message=body.message.strip() or body.title.strip(),
+                timezone=body.timezone,
+                scheduled_for=scheduled_dt,
+                recurrence=body.recurrence,
+                now=clock(),
+            )
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid reminder payload.") from exc
+        return {
+            "reminder_id": rem.reminder_id,
+            "title": rem.title,
+            "scheduled_for": rem.scheduled_for,
+            "recurrence": rem.recurrence,
+            "state": rem.state,
+        }
+
+    @app.post("/api/reminders/{reminder_id}/cancel")
+    async def cancel_reminder_route(reminder_id: str, request: Request) -> dict[str, Any]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            rem = cancel_reminder(
+                engine,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                reminder_id=reminder_id,
+                now=clock(),
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        return {"reminder_id": rem.reminder_id, "state": rem.state}
+
+    @app.get("/api/life-records")
+    async def list_life_records_route(request: Request) -> dict[str, Any]:
+        principal = authenticate_request(request, sessions)
+        goal_items = list_goals(engine, tenant_id=principal.tenant_id, user_id=principal.user_id)
+        routine_items = list_routines(
+            engine, tenant_id=principal.tenant_id, user_id=principal.user_id
+        )
+        checkins = list_habit_checkins(
+            engine, tenant_id=principal.tenant_id, user_id=principal.user_id
+        )
+        return {
+            "goals": [
+                {
+                    "goal_id": g.goal_id,
+                    "title": g.title,
+                    "status": g.status,
+                    "target_date": g.target_date,
+                }
+                for g in goal_items
+            ],
+            "routines": [
+                {
+                    "routine_id": r.routine_id,
+                    "title": r.title,
+                    "cadence": r.cadence,
+                    "status": r.status,
+                }
+                for r in routine_items
+            ],
+            "checkins": [
+                {
+                    "checkin_id": c.checkin_id,
+                    "routine_id": c.routine_id,
+                    "local_date": c.local_date,
+                    "status": c.status,
+                }
+                for c in checkins
+            ],
+        }
+
+    @app.post("/api/goals")
+    async def create_goal_route(request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = GoalCreateBody.model_validate(await request.json())
+            goal = create_goal(
+                engine,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                account_id=principal.account_id,
+                title=body.title,
+                target_date=body.target_date,
+                now=clock(),
+            )
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid goal payload.") from exc
+        return {
+            "goal_id": goal.goal_id,
+            "title": goal.title,
+            "status": goal.status,
+            "target_date": goal.target_date,
+        }
+
+    @app.post("/api/routines")
+    async def create_routine_route(request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = RoutineCreateBody.model_validate(await request.json())
+            routine = create_routine(
+                engine,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                account_id=principal.account_id,
+                title=body.title,
+                cadence=body.cadence,
+                now=clock(),
+            )
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid routine payload.") from exc
+        return {
+            "routine_id": routine.routine_id,
+            "title": routine.title,
+            "cadence": routine.cadence,
+            "status": routine.status,
+        }
+
+    @app.post("/api/routines/{routine_id}/checkin")
+    async def habit_checkin_route(routine_id: str, request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = HabitCheckinBody.model_validate(await request.json())
+            chk = record_habit_checkin(
+                engine,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                routine_id=routine_id,
+                local_date=body.local_date,
+                status=body.status,
+                note=body.note,
+                now=clock(),
+            )
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "checkin_id": chk.checkin_id,
+            "routine_id": chk.routine_id,
+            "local_date": chk.local_date,
+            "status": chk.status,
         }
 
     @app.get("/api/activity")
@@ -873,6 +1426,30 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return {"record_id": updated.record_id, "revision": updated.revision, "text": updated.text}
 
+    @app.post("/api/memory/{record_id}/grant-share")
+    async def grant_memory_share_route(record_id: str, request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            body = MemoryRevokeShareBody.model_validate(await request.json())
+            updated = mem_svc.grant_share(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                record_id=record_id,
+                target_agent_id=body.target_agent_id,
+                now=clock(),
+            )
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid share payload.") from exc
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except MemoryBackendError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {
+            "record_id": updated.record_id,
+            "shared_with_agents": sorted(updated.shared_with_agents),
+        }
+
     @app.post("/api/memory/{record_id}/revoke-share")
     async def revoke_memory_share_route(record_id: str, request: Request) -> dict[str, Any]:
         require_json_and_origin(request, allowed_origins=allowed_origins)
@@ -915,18 +1492,86 @@ def create_app(
 
     @app.get("/api/mcp/connectors")
     async def list_mcp_connectors(request: Request) -> dict[str, Any]:
-        authenticate_request(request, sessions)
-        return {"connectors": mcp_mgr.list_catalog()}
+        principal = authenticate_request(request, sessions)
+        connectors = mcp_mgr.list_catalog()
+        for item in connectors:
+            spec = WORKSPACE_SERVICES.get(item["connector_id"])
+            if spec is None:
+                continue
+            item.update(
+                {
+                    "auth_mode": "oauth_web",
+                    "requested_scopes": list(spec.scopes),
+                    "connect_available": workspace is not None,
+                    "setup_hint": "Connect with Google. Read access only. "
+                    "Approval-protected data may be omitted. Disconnect disables this service "
+                    "in Agent Platform; Google account consent stays active."
+                    if workspace
+                    else "Google sign-in is not configured on this host yet.",
+                }
+            )
+            if workspace:
+                item.update(
+                    workspace.status(principal.tenant_id, principal.user_id, spec.connector_id)
+                )
+        return {"connectors": connectors}
 
     @app.post("/api/mcp/connectors/{connector_id}/disconnect")
     async def disconnect_mcp_connector(connector_id: str, request: Request) -> dict[str, Any]:
         require_origin_only(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
+        if connector_id in WORKSPACE_SERVICES:
+            if workspace is None:
+                raise HTTPException(status_code=503, detail="Google sign-in is not configured.")
+            if not workspace.disable(principal.tenant_id, principal.user_id, connector_id):
+                raise HTTPException(status_code=404, detail="Service is not enabled.")
+            return {"connector_id": connector_id, "status": "disconnected"}
         require_admin(principal)
         removed = mcp_mgr.disconnect(connector_id)
         if not removed:
             raise HTTPException(status_code=404, detail="MCP connector not found.")
         return {"connector_id": connector_id, "status": "disconnected"}
+
+    @app.post("/api/mcp/connectors/{connector_id}/read/{tool_name}")
+    async def read_workspace_tool(
+        connector_id: str, tool_name: str, request: Request
+    ) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        if workspace is None or connector_id not in WORKSPACE_SERVICES:
+            raise HTTPException(status_code=404, detail="Google service is unavailable.")
+        if tool_name not in WORKSPACE_SERVICES[connector_id].read_tools:
+            raise HTTPException(status_code=403, detail="This action is not enabled.")
+        try:
+            arguments = await request.json()
+            if not isinstance(arguments, dict) or len(json.dumps(arguments)) > 32000:
+                raise ValueError
+        except ValueError, json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="Invalid tool arguments.") from None
+        try:
+            return await workspace.read(
+                principal.tenant_id, principal.user_id, connector_id, tool_name, arguments
+            )
+        except WorkspaceMcpError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+
+    @app.post("/api/connections/google/disconnect")
+    async def disconnect_google_account(request: Request) -> dict[str, bool]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        if workspace is None or google_connections is None:
+            raise HTTPException(status_code=503, detail="Google sign-in is not configured.")
+        try:
+            await run_in_threadpool(
+                google_connections.disconnect,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+            )
+        except ConnectionServiceError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+        for connector_id in WORKSPACE_SERVICES:
+            workspace.disable(principal.tenant_id, principal.user_id, connector_id)
+        return {"disconnected": True}
 
     @app.get("/api/presets")
     async def list_presets(request: Request) -> dict[str, Any]:

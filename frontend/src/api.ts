@@ -1,11 +1,16 @@
 import type {
   ActivityReceipt,
+  CalendarEventItem,
   CalendarResponse,
   HostMeta,
+  LifeRecordsResponse,
   McpConnector,
   MemoryListResponse,
+  ModelProviderItem,
+  ModelsOverview,
   PendingApproval,
   PresetsResponse,
+  ReminderItem,
   RequestSubmitResponse,
   SkillItem,
   TaskItem,
@@ -38,6 +43,22 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  transcribeVoice(audio: Blob, signal: AbortSignal) {
+    return requestJson<{ text: string; language: string }>("/api/speech/transcribe", {
+      method: "POST", headers: { "Content-Type": audio.type || "audio/webm" }, body: audio, signal,
+    });
+  },
+  async playbackSpeech(text: string, signal: AbortSignal): Promise<Blob> {
+    const response = await fetch("/api/speech/playback", {
+      method: "POST", credentials: "same-origin", signal,
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new ApiError(response.status, typeof data.detail === "string" ? data.detail : "Speech playback failed.");
+    }
+    return response.blob();
+  },
   login(token: string) {
     return requestJson<{ user_id: string; tenant_id: string }>("/api/auth/login", {
       method: "POST",
@@ -51,12 +72,141 @@ export const api = {
   getMeta() {
     return requestJson<HostMeta>("/api/meta");
   },
+  getModels() {
+    return requestJson<ModelsOverview>("/api/models");
+  },
+  connectModelProvider(
+    providerId: string,
+    payload: { api_key?: string; base_url?: string; default_model?: string },
+  ) {
+    return requestJson<{ provider: ModelProviderItem }>(
+      `/api/models/providers/${encodeURIComponent(providerId)}/connect`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  disconnectModelProvider(providerId: string) {
+    return requestJson<{ provider_id: string; connected: boolean }>(
+      `/api/models/providers/${encodeURIComponent(providerId)}/disconnect`,
+      { method: "POST" },
+    );
+  },
+  listProviderModels(providerId: string) {
+    return requestJson<{ provider_id: string; models: string[]; source: "live" | "curated" }>(
+      `/api/models/providers/${encodeURIComponent(providerId)}/list`,
+    );
+  },
+  setActiveModel(providerId: string, modelName: string) {
+    return requestJson<{ active: { provider_id: string; model_name: string; is_local?: boolean } }>(
+      "/api/models/active",
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider_id: providerId, model_name: modelName }),
+      },
+    );
+  },
   getTasks() {
     return requestJson<{ tasks: TaskItem[] }>("/api/tasks");
+  },
+  updateTask(taskId: string, expectedVersion: number, title: string, notes?: string | null) {
+    return requestJson<TaskItem>(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        expected_version: expectedVersion,
+        title,
+        ...(notes !== undefined ? { notes } : {}),
+      }),
+    });
+  },
+  completeTask(taskId: string, expectedVersion: number) {
+    return requestJson<{ task_id: string; status: string; version: number }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/complete`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_version: expectedVersion }),
+      },
+    );
+  },
+  deleteTask(taskId: string, expectedVersion: number) {
+    const qs = new URLSearchParams({
+      expected_version: String(expectedVersion),
+      confirmed: "true",
+    }).toString();
+    return requestJson<{ task_id: string; deleted: boolean }>(
+      `/api/tasks/${encodeURIComponent(taskId)}?${qs}`,
+      { method: "DELETE" },
+    );
+  },
+  getReminders() {
+    return requestJson<{ reminders: ReminderItem[] }>("/api/reminders");
+  },
+  createReminder(title: string, scheduledForIso: string, recurrence: "once" | "daily") {
+    return requestJson<ReminderItem>("/api/reminders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        scheduled_for: scheduledForIso,
+        timezone: "Asia/Kolkata",
+        recurrence,
+      }),
+    });
+  },
+  cancelReminder(reminderId: string) {
+    return requestJson<{ reminder_id: string; state: string }>(
+      `/api/reminders/${encodeURIComponent(reminderId)}/cancel`,
+      { method: "POST" },
+    );
+  },
+  getLifeRecords() {
+    return requestJson<LifeRecordsResponse>("/api/life-records");
+  },
+  createGoal(title: string, targetDate?: string) {
+    return requestJson<{ goal_id: string; title: string }>("/api/goals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, target_date: targetDate || null }),
+    });
+  },
+  createRoutine(title: string, cadence = "daily") {
+    return requestJson<{ routine_id: string; title: string }>("/api/routines", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, cadence }),
+    });
+  },
+  checkinRoutine(routineId: string, localDate: string, status: "done" | "skipped" | "missed") {
+    return requestJson<{ checkin_id: string; status: string }>(
+      `/api/routines/${encodeURIComponent(routineId)}/checkin`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ local_date: localDate, status }),
+      },
+    );
   },
   getCalendarEvents(date: string, timezone = "Asia/Kolkata") {
     const qs = new URLSearchParams({ date, timezone }).toString();
     return requestJson<CalendarResponse>(`/api/calendar/events?${qs}`);
+  },
+  createCalendarEvent(summary: string, startIso: string, endIso: string) {
+    return requestJson<{ event: CalendarEventItem }>("/api/calendar/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        summary,
+        start_iso: startIso,
+        end_iso: endIso,
+        timezone: "Asia/Kolkata",
+        confirmed: true,
+      }),
+    });
   },
   getApprovals() {
     return requestJson<{ pending: PendingApproval[] }>("/api/approvals/pending");
@@ -74,6 +224,19 @@ export const api = {
     return requestJson<{ connector_id: string; status: string }>(
       `/api/mcp/connectors/${encodeURIComponent(connectorId)}/disconnect`,
       { method: "POST" },
+    );
+  },
+  disconnectGoogleAccount() {
+    return requestJson<{ disconnected: boolean }>("/api/connections/google/disconnect", { method: "POST" });
+  },
+  connectGoogleService(connectorId: string) {
+    return requestJson<{ authorization_url: string | null; connected?: boolean }>(
+      `/api/mcp/connectors/${encodeURIComponent(connectorId)}/connect`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
     );
   },
   getPresets() {
@@ -131,6 +294,26 @@ export const api = {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ expected_revision: expectedRevision, new_text: newText }),
+      },
+    );
+  },
+  grantMemoryShare(recordId: string, targetAgentId: string) {
+    return requestJson<{ record_id: string; shared_with_agents: string[] }>(
+      `/api/memory/${encodeURIComponent(recordId)}/grant-share`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_agent_id: targetAgentId }),
+      },
+    );
+  },
+  revokeMemoryShare(recordId: string, targetAgentId: string) {
+    return requestJson<{ record_id: string; shared_with_agents: string[] }>(
+      `/api/memory/${encodeURIComponent(recordId)}/revoke-share`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_agent_id: targetAgentId }),
       },
     );
   },

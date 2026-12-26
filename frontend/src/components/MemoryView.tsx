@@ -16,6 +16,7 @@ export function MemoryView({ meta }: MemoryViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  const [shareTarget, setShareTarget] = useState<Record<string, string>>({});
 
   const loadMemory = useCallback(async () => {
     try {
@@ -92,6 +93,29 @@ export function MemoryView({ meta }: MemoryViewProps) {
       await loadMemory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not forget memory.");
+    }
+  }
+
+  async function handleGrantShare(recordId: string) {
+    const target = (shareTarget[recordId] ?? "").trim();
+    if (!target) return;
+    setError(null);
+    try {
+      await api.grantMemoryShare(recordId, target);
+      setShareTarget((prev) => ({ ...prev, [recordId]: "" }));
+      await loadMemory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not share memory.");
+    }
+  }
+
+  async function handleRevokeShare(recordId: string, targetAgentId: string) {
+    setError(null);
+    try {
+      await api.revokeMemoryShare(recordId, targetAgentId);
+      await loadMemory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not revoke access.");
     }
   }
 
@@ -230,9 +254,38 @@ export function MemoryView({ meta }: MemoryViewProps) {
                               Locked to you
                             </span>
                           )}
-                          {rec.shared_with_agents.length > 0 && (
-                            <span>Shared with: {rec.shared_with_agents.join(", ")}</span>
-                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {rec.shared_with_agents.map((agentId) => (
+                            <button
+                              key={agentId}
+                              type="button"
+                              onClick={() => void handleRevokeShare(rec.record_id, agentId)}
+                              title={`Revoke ${agentId} access`}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#2f7077]/65 bg-[#2f7077]/20 px-2 py-0.5 text-[11px] text-[#cfe0f2] hover:border-red-400/50 hover:text-red-200 transition"
+                            >
+                              {agentId}
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          ))}
+                          <input
+                            type="text"
+                            value={shareTarget[rec.record_id] ?? ""}
+                            onChange={(e) =>
+                              setShareTarget((prev) => ({
+                                ...prev,
+                                [rec.record_id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void handleGrantShare(rec.record_id);
+                              }
+                            }}
+                            placeholder="+ Share with agent"
+                            className="w-36 rounded-full border border-[#213a5e] bg-[#0a1629] px-2.5 py-0.5 text-[11px] text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-1 focus:ring-[#fdd48e]/60"
+                          />
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">

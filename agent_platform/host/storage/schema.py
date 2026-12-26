@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Table,
@@ -289,6 +291,41 @@ reminders = Table(
     Index("ix_reminders_owner_state", "tenant_id", "user_id", "state"),
 )
 
+provider_connections = Table(
+    "provider_connections",
+    metadata,
+    Column("connection_id", String(128), primary_key=True),
+    Column("tenant_id", String(128), nullable=False),
+    Column("user_id", String(128), nullable=False),
+    Column("provider", String(64), nullable=False),
+    Column("provider_subject", String(256), nullable=False),
+    Column("display_account", String(320), nullable=False),
+    Column("scopes_json", Text, nullable=False),
+    Column("encryption_key_id", String(128), nullable=False),
+    Column("nonce", LargeBinary(12), nullable=False),
+    Column("token_ciphertext", LargeBinary, nullable=False),
+    Column("created_at", String(64), nullable=False),
+    Column("updated_at", String(64), nullable=False),
+    UniqueConstraint("tenant_id", "user_id", "provider", name="uq_provider_connection_owner"),
+    Index("ix_provider_connections_owner", "tenant_id", "user_id", "provider"),
+)
+
+oauth_pending_states = Table(
+    "oauth_pending_states",
+    metadata,
+    Column("state_hash", String(64), primary_key=True),
+    Column("verifier_json", Text(), nullable=True),
+    Column("tenant_id", String(128), nullable=False),
+    Column("user_id", String(128), nullable=False),
+    Column("session_hash", String(64), nullable=False),
+    Column("provider", String(64), nullable=False),
+    Column("return_origin", String(512), nullable=False),
+    Column("created_at", String(64), nullable=False),
+    Column("expires_at", String(64), nullable=False),
+    Column("consumed_at", String(64), nullable=True),
+    Index("ix_oauth_states_owner_expiry", "tenant_id", "user_id", "expires_at"),
+)
+
 reminder_occurrences = Table(
     "reminder_occurrences",
     metadata,
@@ -362,4 +399,15 @@ memory_suggestions = Table(
         name="ck_mem_suggestions_status",
     ),
     Index("ix_mem_suggestions_owner", "tenant_id", "user_id", "status"),
+)
+
+workspace_services = Table(
+    "workspace_services",
+    metadata,
+    Column("tenant_id", String(128), primary_key=True),
+    Column("user_id", String(128), primary_key=True),
+    Column("connector_id", String(64), primary_key=True),
+    Column("enabled", Boolean(), nullable=False),
+    Column("bindings_json", Text(), nullable=False),
+    Column("last_error", Text(), nullable=True),
 )

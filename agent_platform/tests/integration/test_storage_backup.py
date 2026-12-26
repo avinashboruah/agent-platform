@@ -45,7 +45,13 @@ def test_fresh_db_wal_foreign_keys_and_backup_restore(tmp_path: Path) -> None:
             foreign_keys = conn.execute(text("PRAGMA foreign_keys")).scalar_one()
             assert str(journal_mode).lower() == "wal"
             assert foreign_keys == 1
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
 
         req = bind_host_request(
             ClientInput(

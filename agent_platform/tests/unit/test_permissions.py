@@ -17,6 +17,7 @@ from agent_platform.host.approvals.service import (
 from agent_platform.host.errors import ApprovalConflictError
 from agent_platform.host.operations.service import register_request_operation
 from agent_platform.host.permissions.policy import (
+    PolicyEffect,
     evaluate_policy,
     revoke_permission,
     seed_local_task_policy,
@@ -35,13 +36,24 @@ from agent_platform.shared.contracts import (
 BASE_TIME = datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
 
 
-def _setup_engine(tmp_path: Path, *, seed: bool = True) -> Engine:
+def _setup_engine(
+    tmp_path: Path,
+    *,
+    seed: bool = True,
+    tasks_create_effect: PolicyEffect = "needs_approval",
+) -> Engine:
     db_path = tmp_path / "host.db"
     upgrade_schema(db_path)
     engine = create_host_engine(db_path)
     if seed:
         with engine.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect=tasks_create_effect,
+                now=BASE_TIME,
+            )
     return engine
 
 
@@ -333,6 +345,136 @@ def test_wrong_actor_cannot_decide_approval(tmp_path: Path) -> None:
                 expected_revision=rev,
                 decision="approve",
                 now=BASE_TIME,
+            )
+    finally:
+        engine.dispose()
+
+
+def test_indirect_source_downgrades_allow_auto_tasks_create(tmp_path: Path) -> None:
+    """`allow_auto` on `tasks.create` applies only to direct user sources and channels."""
+    engine = _setup_engine(tmp_path, tasks_create_effect="allow_auto")
+    try:
+        with engine.connect() as conn:
+            # Direct user origins are allowed automatically.
+            for src in (("user",), ("local",)):
+                for req_src in ("cli", "web", "livekit"):
+                    assert (
+                        evaluate_policy(
+                            conn,
+                            tenant_id="local",
+                            user_id="user-a",
+                            agent_id="life-agent",
+                            account_id="local",
+                            tool_name="tasks.create",
+                            sources=src,
+                            request_source=req_src,
+                        )
+                        == "allow_auto"
+                    )
+
+            # Untrusted, mixed, empty, missing, or non-user request sources require approval.
+            for bad_sources in (
+                ("email",),
+                ("web",),
+                ("mcp",),
+                ("external-file",),
+                ("user", "email"),
+                (),
+                None,
+            ):
+                assert (
+                    evaluate_policy(
+                        conn,
+                        tenant_id="local",
+                        user_id="user-a",
+                        agent_id="life-agent",
+                        account_id="local",
+                        tool_name="tasks.create",
+                        sources=bad_sources,
+                        request_source="web",
+                    )
+                    == "needs_approval"
+                )
+            assert (
+                evaluate_policy(
+                    conn,
+                    tenant_id="local",
+                    user_id="user-a",
+                    agent_id="life-agent",
+                    account_id="local",
+                    tool_name="tasks.create",
+                    sources=("user",),
+                    request_source="scheduler",
+                )
+                == "needs_approval"
+            )
+
+        # Execution layer also blocks indirect email-sourced task without approval.
+        client = ClientInput(
+            text="Follow up with sender",
+            request_key="rk-email-task",
+            timezone="Asia/Kolkata",
+            mode="execute",
+        )
+        ctx = HostContext(
+            tenant_id="local",
+            user_id="user-a",
+            actor_id="user-a",
+            agent_id="life-agent",
+            account_id="local",
+            session_id="sess-email",
+            source="web",
+        )
+        req = bind_host_request(client, ctx, request_id="req_email")
+        proposal = ProposedAction.from_args(
+            operation_id="op_email_hint",
+            revision=1,
+            tool_name="tasks.create",
+            provider="local",
+            account_id="local",
+            sources=("user", "email"),
+            args={"title": "Follow up with sender", "timezone": "Asia/Kolkata"},
+        )
+        reg = register_request_operation(engine, req, proposal, now=BASE_TIME)
+        receipt = execute_operation(
+            engine,
+            tenant_id="local",
+            user_id="user-a",
+            operation_id=reg.operation.operation_id,
+            expected_revision=reg.operation.revision,
+            now=BASE_TIME,
+        )
+        assert receipt.state == "needs_approval"
+        assert list_tasks(engine, tenant_id="local", user_id="user-a") == []
+    finally:
+        engine.dispose()
+
+
+def test_seed_local_task_policy_preserves_existing_choice(tmp_path: Path) -> None:
+    """Re-seeding defaults never overwrites an existing user permission choice."""
+    engine = _setup_engine(tmp_path, tasks_create_effect="needs_approval")
+    try:
+        with engine.begin() as conn:
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="allow_auto",
+                now=BASE_TIME + timedelta(minutes=1),
+            )
+        with engine.connect() as conn:
+            assert (
+                evaluate_policy(
+                    conn,
+                    tenant_id="local",
+                    user_id="user-a",
+                    agent_id="life-agent",
+                    account_id="local",
+                    tool_name="tasks.create",
+                    sources=("user",),
+                    request_source="web",
+                )
+                == "needs_approval"
             )
     finally:
         engine.dispose()

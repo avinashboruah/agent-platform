@@ -3,7 +3,6 @@ import {
   Activity,
   Calendar,
   CheckSquare,
-  Cpu,
   LogOut,
   Menu,
   MessageSquare,
@@ -11,6 +10,7 @@ import {
   Puzzle,
   Settings,
   Smile,
+  Target,
   X,
 } from "lucide-react";
 import type { ViewId } from "../types";
@@ -28,10 +28,10 @@ const MORE_ITEMS: ReadonlyArray<{
   label: string;
   icon: typeof Puzzle;
 }> = [
+  { id: "plans", label: "Reminders & Goals", icon: Target },
   { id: "skills", label: "Skills", icon: Puzzle },
   { id: "tools", label: "Tools", icon: Plug },
   { id: "personality", label: "Personality", icon: Smile },
-  { id: "models", label: "Models", icon: Cpu },
   { id: "activity", label: "Activity", icon: Activity },
   { id: "settings", label: "Settings", icon: Settings },
 ];

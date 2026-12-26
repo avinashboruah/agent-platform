@@ -79,30 +79,10 @@ def test_step7_full_offline_demo_journey(tmp_path: Path) -> None:
         text=True,
     )
     assert run_1.returncode == 0
-    pending = json.loads(run_1.stdout)
-    assert pending["result"]["status"] == "awaiting_approval"
-
-    approved = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agent_platform",
-            "approve",
-            "--data-dir",
-            str(data_dir),
-            "--approval-id",
-            pending["approval_id"],
-            "--revision",
-            str(pending["revision"]),
-            "--decision",
-            "approve",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert approved.returncode == 0
-    cli_receipt = json.loads(approved.stdout)["result"]["receipts"][0]
+    created = json.loads(run_1.stdout)
+    assert created["result"]["status"] == "completed"
+    cli_receipt = created["result"]["receipts"][0]
+    assert cli_receipt["state"] == "verified"
 
     # 2. FastAPI hosted mode replays the exact CLI request without creating a duplicate.
     upgrade_schema(host_db)

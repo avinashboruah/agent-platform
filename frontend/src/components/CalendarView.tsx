@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { CalendarEventItem } from "../types";
 
@@ -63,9 +63,17 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
   const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
   const [viewMode, setViewMode] = useState<"day" | "week">("day");
   const [connected, setConnected] = useState<boolean>(false);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
+  const [writeEnabled, setWriteEnabled] = useState(false);
   const [eventsByDate, setEventsByDate] = useState<Record<string, CalendarEventItem[]>>({});
   const [loading, setLoading] = useState<boolean>(true);
   const [reloadTick, setReloadTick] = useState(0);
+  const [showCreate, setShowCreate] = useState(false);
+  const [evSummary, setEvSummary] = useState("");
+  const [evStartTime, setEvStartTime] = useState("10:00");
+  const [evEndTime, setEvEndTime] = useState("11:00");
+  const [evError, setEvError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     function handleResize() {
@@ -97,16 +105,24 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
         if (!active) return;
         const map: Record<string, CalendarEventItem[]> = {};
         let anyConnected = false;
+        let latestError: string | null = null;
+        let canWrite = true;
         for (const r of results) {
           if (r.connected) anyConnected = true;
+          if (r.error) latestError = r.error;
+          if (!r.write_enabled) canWrite = false;
           map[r.date] = r.events;
         }
         setConnected(anyConnected);
+        setCalendarError(latestError);
+        setWriteEnabled(anyConnected && canWrite);
         setEventsByDate(map);
       })
       .catch(() => {
         if (!active) return;
         setConnected(false);
+        setCalendarError("calendar_unavailable");
+        setWriteEnabled(false);
         setEventsByDate({});
       })
       .finally(() => {
@@ -122,6 +138,28 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
     const next = new Date(selectedDate);
     next.setDate(selectedDate.getDate() + (viewMode === "week" ? deltaDays * 7 : deltaDays));
     setSelectedDate(next);
+  }
+
+  async function handleCreateEvent(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = evSummary.trim();
+    if (!cleaned || creating) return;
+    setEvError(null);
+    setCreating(true);
+    try {
+      await api.createCalendarEvent(
+        cleaned,
+        `${selectedIso}T${evStartTime}:00+05:30`,
+        `${selectedIso}T${evEndTime}:00+05:30`,
+      );
+      setEvSummary("");
+      setShowCreate(false);
+      setReloadTick((t) => t + 1);
+    } catch (err) {
+      setEvError(err instanceof Error ? err.message : "Could not create event.");
+    } finally {
+      setCreating(false);
+    }
   }
 
   const now = new Date();
@@ -144,6 +182,7 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
 
   return (
     <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-4 md:space-y-5">
+      {connected && <p className="text-xs text-[#9cb2ce]">Some shared or protected events may require additional Google approval and be omitted here.</p>}
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -176,6 +215,16 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
         </div>
 
         <div className="flex items-center gap-2">
+          {connected && writeEnabled && (
+            <button
+              type="button"
+              onClick={() => setShowCreate((s) => !s)}
+              className="h-8 px-3 rounded-lg bg-[#fdd48e] hover:bg-[#ffe0a8] text-xs font-semibold text-[#0e1e37] inline-flex items-center gap-1 transition"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Event
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setReloadTick((t) => t + 1)}
@@ -203,12 +252,62 @@ export function CalendarView({ onOpenTools }: CalendarViewProps) {
         </div>
       </div>
 
+      {/* Inline create event form */}
+      {showCreate && (
+        <form
+          onSubmit={(e) => void handleCreateEvent(e)}
+          className="rounded-xl border border-[#2f7077] bg-[#132642] p-4 flex flex-wrap items-center gap-2"
+        >
+          <input
+            type="text"
+            value={evSummary}
+            onChange={(e) => setEvSummary(e.target.value)}
+            placeholder="Event title (for example: Study block)"
+            className="flex-1 min-w-[180px] rounded-lg border border-[#213a5e] bg-[#0a1629] px-3 py-1.5 text-sm text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-2 focus:ring-[#fdd48e]/60"
+          />
+          <input
+            type="time"
+            value={evStartTime}
+            onChange={(e) => setEvStartTime(e.target.value)}
+            className="rounded-lg border border-[#213a5e] bg-[#0a1629] px-2.5 py-1.5 text-xs text-[#f3f6fa]"
+          />
+          <span className="text-xs text-[#8fa7c7]">to</span>
+          <input
+            type="time"
+            value={evEndTime}
+            onChange={(e) => setEvEndTime(e.target.value)}
+            className="rounded-lg border border-[#213a5e] bg-[#0a1629] px-2.5 py-1.5 text-xs text-[#f3f6fa]"
+          />
+          <button
+            type="submit"
+            disabled={creating || !evSummary.trim()}
+            className="rounded-lg bg-[#fdd48e] hover:bg-[#ffe0a8] disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-[#0e1e37]"
+          >
+            {creating ? "Saving..." : "Confirm & save"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCreate(false)}
+            className="rounded-lg border border-[#213a5e] px-2.5 py-1.5 text-xs text-[#9cb2ce]"
+          >
+            Cancel
+          </button>
+          {evError && <div className="w-full text-xs text-red-200 pt-1">{evError}</div>}
+        </form>
+      )}
+
       {/* Connection notice */}
       {!loading && !connected && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#213a5e] bg-[#132642] px-4 py-3 text-xs">
           <div className="flex items-center gap-2.5 text-[#9cb2ce]">
             <CalendarIcon className="h-4 w-4 text-[#fdd48e] shrink-0" />
-            <span>Google Calendar is not connected yet. Showing an open schedule grid.</span>
+            <span>
+              {calendarError === "calendar_unavailable"
+                ? "Calendar could not load. Try again; no events were confirmed."
+                : calendarError === "reconnect_required"
+                  ? "Google connection needs attention. Reconnect it in Tools."
+                  : "Google Calendar is not connected yet. Showing an open schedule grid."}
+            </span>
           </div>
           <button
             type="button"

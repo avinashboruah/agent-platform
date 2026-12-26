@@ -105,7 +105,13 @@ def test_interrupt_disconnect_and_resume_by_text_preserves_state(tmp_path: Path)
     engine = create_host_engine(host_db)
     try:
         with engine.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
             set_permission(
                 conn,
                 tenant_id="local",
@@ -202,3 +208,65 @@ def test_interrupt_disconnect_and_resume_by_text_preserves_state(tmp_path: Path)
         assert list_reminders(engine, tenant_id="local", user_id="user-a")[0].state == "active"
     finally:
         engine.dispose()
+
+
+def test_voice_worker_deterministic_key_and_verified_reply(tmp_path: Path) -> None:
+    """Repeated voice tool calls reuse one key and report verified vs approval honestly."""
+    from agent_platform.adapters.livekit.worker import (
+        _stage_spoken_task,
+        _voice_task_request_key,
+    )
+
+    k1 = _voice_task_request_key("room-alpha", "Buy milk")
+    k2 = _voice_task_request_key("room-alpha", "  Buy   milk ")
+    k3 = _voice_task_request_key("room-alpha", "Buy eggs")
+    k4 = _voice_task_request_key("room-beta", "Buy milk")
+    assert k1 == k2
+    assert k1 != k3
+    assert k1 != k4
+
+    # Default allow_auto saves once and reports verified completion.
+    auto_dir = tmp_path / "auto"
+    auto_db = auto_dir / "host.db"
+    upgrade_schema(auto_db)
+    auto_engine = create_host_engine(auto_db)
+    try:
+        with auto_engine.begin() as conn:
+            seed_local_task_policy(conn, tenant_id="local", user_id="local-user", now=BASE_TIME)
+    finally:
+        auto_engine.dispose()
+
+    first = _stage_spoken_task("Buy milk", room_name="room-alpha", data_dir=auto_dir)
+    second = _stage_spoken_task("  Buy   milk ", room_name="room-alpha", data_dir=auto_dir)
+    assert first == "I saved 'Buy milk' to your tasks."
+    assert second == "'Buy milk' is already saved in your tasks."
+    check_auto = create_host_engine(auto_db)
+    try:
+        assert len(list_tasks(check_auto, tenant_id="local", user_id="local-user")) == 1
+    finally:
+        check_auto.dispose()
+
+    # Approval-required policy stages without claiming saved.
+    app_dir = tmp_path / "approval"
+    app_db = app_dir / "host.db"
+    upgrade_schema(app_db)
+    app_engine = create_host_engine(app_db)
+    try:
+        with app_engine.begin() as conn:
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="local-user",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
+    finally:
+        app_engine.dispose()
+
+    staged = _stage_spoken_task("Buy milk", room_name="room-alpha", data_dir=app_dir)
+    assert staged == "I staged 'Buy milk' for your approval in the app."
+    check_app = create_host_engine(app_db)
+    try:
+        assert list_tasks(check_app, tenant_id="local", user_id="local-user") == []
+    finally:
+        check_app.dispose()

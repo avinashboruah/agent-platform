@@ -392,6 +392,10 @@ def execute_operation(
                 message="Operation cannot be executed in its current state.",
             )
 
+        raw_sources = json.loads(op.sources_json)
+        op_sources = (
+            tuple(str(item) for item in raw_sources) if isinstance(raw_sources, list) else ()
+        )
         policy = evaluate_policy(
             conn,
             tenant_id=op.tenant_id,
@@ -399,6 +403,7 @@ def execute_operation(
             agent_id=op.agent_id,
             account_id=op.account_id,
             tool_name=op.tool_name,
+            sources=op_sources,
         )
         if policy == "deny":
             return record_receipt_conn(
@@ -415,7 +420,9 @@ def execute_operation(
                 now=now,
             )
 
-        if policy == "needs_approval":
+        # Previously staged operations must keep waiting for explicit approval
+        # even if the tool permission later changes to `allow_auto`.
+        if policy == "needs_approval" or op.state == "needs_approval":
             approval = conn.execute(
                 select(
                     approvals.c.decision,

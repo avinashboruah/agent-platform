@@ -467,6 +467,41 @@ class HostMemoryService:
         self._invalidate_caches()
         return updated
 
+    def grant_share(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        record_id: str,
+        target_agent_id: str,
+        now: datetime,
+    ) -> StoredMemory:
+        """Explicitly share a confirmed memory with another agent owned by the same user."""
+        cleaned_target = target_agent_id.strip()
+        if not cleaned_target:
+            raise ValueError("Target agent_id cannot be blank.")
+        current = self._meta.get(record_id)
+        if current is None or current.tenant_id != tenant_id or current.user_id != user_id:
+            raise NotFoundError("Memory record not found.")
+        updated = StoredMemory(
+            record_id=current.record_id,
+            tenant_id=current.tenant_id,
+            user_id=current.user_id,
+            owner_agent_id=current.owner_agent_id,
+            shared_with_agents=current.shared_with_agents | {cleaned_target},
+            text=current.text,
+            revision=current.revision + 1,
+            source=current.source,
+            owner_locked=current.owner_locked,
+            created_at=current.created_at,
+            updated_at=_iso_utc(now),
+        )
+        self._backend.put(updated, infer=False)
+        self._meta[record_id] = updated
+        self._persist_record(updated)
+        self._invalidate_caches()
+        return updated
+
     def revoke_share(
         self,
         *,

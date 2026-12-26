@@ -4,10 +4,10 @@
 | --- | --- |
 | Status | Accepted · Frozen v1.0 baseline · future major changes require an ADR · implementation pending |
 | Version | 1.0.0 |
-| Last updated | 2026-12-25 |
+| Last updated | 2026-12-26 |
 | Related issues | [#8](https://github.com/avinashboruah/agent-platform/issues/8) System architecture · [#11](https://github.com/avinashboruah/agent-platform/issues/11) Standalone vs. hosted modes · [#12](https://github.com/avinashboruah/agent-platform/issues/12) Communication contracts · [#17](https://github.com/avinashboruah/agent-platform/issues/17) Harness · [#18](https://github.com/avinashboruah/agent-platform/issues/18) LangGraph · [#84](https://github.com/avinashboruah/agent-platform/issues/84) LiveKit boundary |
 | Related docs | [Project vision](../01-foundation/vision.md) · [Purpose](../01-foundation/purpose.md) · [MVP guide](../01-foundation/mvp.md) · [Threebot patterns](threebot-patterns.md) · [OpenMausBot patterns](openmausbot-patterns.md) · [Life Agent](../../agents/life-agent/README.md) |
-| Decision records | [ADR-001 — LangGraph, speech and host authority](../decisions/ADR-001-runtime-and-speech.md) · [ADR-002 — Mem0](../decisions/ADR-002-mem0.md) · [ADR-003 — Infrastructure](../decisions/ADR-003-infrastructure.md) |
+| Decision records | [ADR-001 — LangGraph, speech and host authority](../decisions/ADR-001-runtime-and-speech.md) · [ADR-002 — Mem0](../decisions/ADR-002-mem0.md) · [ADR-003 — Infrastructure](../decisions/ADR-003-infrastructure.md) · [ADR-004 — Hosted user connections](../decisions/ADR-004-hosted-user-connections.md) |
 
 ## Objective
 
@@ -40,7 +40,7 @@ Use maintained libraries for infrastructure. Add each dependency when its featur
 | Agent harness | **LangGraph** | Runs Life Agent workflows behind a thin adapter. Use a scripted model first. Keep one workflow loop. |
 | Task model access | **LangChain Chat Models** | Load only the selected provider integration behind the host adapter. Candidates include OpenAI, Anthropic, Gemini and local Ollama. LiveKit handles realtime speech separately. |
 | Keyword search | **SQLite FTS5 when needed** | Search authorized operational text such as task titles. Keep semantic recall in Mem0. |
-| Local credentials | **keyring** | Host-only access to an approved OS credential backend. Block dependent actions if locked or unavailable. Never fall back to plaintext. |
+| Credentials | **keyring locally; encrypted host store when hosted** | Local mode uses the user's OS keyring. Hosted tool connections are per-user and tenant-scoped; encrypt refresh tokens with a deployment-managed key service. See [ADR-004](../decisions/ADR-004-hosted-user-connections.md). |
 | Tests | **pytest** | Start with a scripted model, fake clock, temporary databases and fake delivery channels. |
 | Web UI | **Reference Threebot UI** | Design/UX patterns (and optional MIT components) from gitignored `reference/threebot/web/` |
 | Live sessions / voice | **LiveKit (optional)** | Start one-to-one. Defer shared rooms. Persist work outside the room. |
@@ -394,3 +394,7 @@ For a delegated assignment store root, parent, requester, assignee, scope ceilin
 ## Next action
 
 Follow [MVP Step 1](../01-foundation/mvp.md#build-order). Start with pytest, Pydantic v2 contracts, SQLite via SQLAlchemy Core and Alembic, host policy and ledger, a CLI, a minimal LangGraph workflow with a scripted model and one task adapter. Prove restart, denied-write and replay behavior before adding the skill, worker, FastAPI UI or voice integration. Keep browser control, external vault, classifier routing, multi-agent rooms and the real Mem0 adapter out of this first step. Use a fake for memory contract tests, then validate Mem0 with synthetic data before enabling personal memory.
+
+### Voice messages and optional playback
+
+[ADR-005](../decisions/ADR-005-voice-messages-and-playback.md) adds local voice messages alongside the accepted LiveKit speech-to-speech calls. The speech subprocess handles only STT/TTS; transcripts return to the ordinary text request path. Optional Listen playback never executes tools. Model caching, Python isolation, resource limits and privacy controls are described in the decision and [setup guide](../08-engineering/development.md#local-voice-messages-and-optional-playback). Real inference remains pending environment setup and benchmarks.

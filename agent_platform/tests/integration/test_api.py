@@ -18,7 +18,7 @@ from agent_platform.adapters.models.policy_guard import (
 from agent_platform.adapters.models.scripted import ScriptedModel
 from agent_platform.host.api.app import assert_loopback_host, create_app
 from agent_platform.host.api.auth import AuthenticatedPrincipal, SessionStore
-from agent_platform.host.permissions.policy import seed_local_task_policy
+from agent_platform.host.permissions.policy import PolicyEffect, seed_local_task_policy
 from agent_platform.host.skills.loader import (
     SkillManager,
     _collect_safe_files,
@@ -68,15 +68,30 @@ def _write_skill(root: Path, *, version: str, note: str = "Plan.") -> Path:
 
 
 def _make_app(
-    tmp_path: Path, *, allowlist: dict[str, TrustEntry] | None = None
+    tmp_path: Path,
+    *,
+    allowlist: dict[str, TrustEntry] | None = None,
+    tasks_create_effect: PolicyEffect = "needs_approval",
 ) -> tuple[TestClient, Path, object]:
     host_db = tmp_path / "host.db"
     cp_db = tmp_path / "checkpoints.db"
     upgrade_schema(host_db)
     engine = create_host_engine(host_db)
     with engine.begin() as conn:
-        seed_local_task_policy(conn, tenant_id="local", user_id="local-user", now=BASE_TIME)
-        seed_local_task_policy(conn, tenant_id="local", user_id="user-b", now=BASE_TIME)
+        seed_local_task_policy(
+            conn,
+            tenant_id="local",
+            user_id="local-user",
+            tasks_create_effect=tasks_create_effect,
+            now=BASE_TIME,
+        )
+        seed_local_task_policy(
+            conn,
+            tenant_id="local",
+            user_id="user-b",
+            tasks_create_effect=tasks_create_effect,
+            now=BASE_TIME,
+        )
     sessions = SessionStore(
         access_tokens={
             TOKEN_A: AuthenticatedPrincipal(
@@ -156,12 +171,12 @@ def test_loopback_bind_auth_csrf_content_type_and_headers(tmp_path: Path) -> Non
             == 415
         )
 
-        # Valid login sets HttpOnly SameSite=Strict cookie.
+        # Valid login sets an HttpOnly Lax cookie for the top-level OAuth callback.
         login = client.post("/api/auth/login", json={"token": TOKEN_A})
         assert login.status_code == 200
         cookie_hdr = login.headers["set-cookie"].lower()
         assert "httponly" in cookie_hdr
-        assert "samesite=strict" in cookie_hdr
+        assert "samesite=lax" in cookie_hdr
 
         # Forged user_id in body rejected.
         forged = client.post(
@@ -377,8 +392,153 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
             == 409
         )
         assert client.delete(f"/api/memory/{rec_id}", headers=headers_b).status_code == 404
+        assert (
+            client.post(
+                f"/api/memory/{rec_id}/grant-share",
+                json={"target_agent_id": "planner"},
+                headers=headers_b,
+            ).status_code
+            == 404
+        )
+        shared = client.post(
+            f"/api/memory/{rec_id}/grant-share",
+            json={"target_agent_id": "planner"},
+            headers=headers_a,
+        )
+        assert shared.status_code == 200
+        assert shared.json()["shared_with_agents"] == ["planner"]
+        revoked = client.post(
+            f"/api/memory/{rec_id}/revoke-share",
+            json={"target_agent_id": "planner"},
+            headers=headers_a,
+        )
+        assert revoked.status_code == 200
+        assert revoked.json()["shared_with_agents"] == []
         assert client.delete(f"/api/memory/{rec_id}", headers=headers_a).status_code == 200
         assert client.get("/api/memory", headers=headers_a).json()["records"] == []
+
+        # Task CRUD: edit, stale version 409, complete, delete requires confirmed=true.
+        saved_task = client.get("/api/tasks", headers=headers_a).json()["tasks"][0]
+        tid = saved_task["task_id"]
+        assert (
+            client.put(
+                f"/api/tasks/{tid}",
+                json={"expected_version": 1, "title": "Updated title"},
+                headers=headers_b,
+            ).status_code
+            == 409
+        )
+        t_upd = client.put(
+            f"/api/tasks/{tid}",
+            json={"expected_version": 1, "title": "Updated title"},
+            headers=headers_a,
+        )
+        assert t_upd.status_code == 200
+        assert t_upd.json()["version"] == 2
+        assert (
+            client.put(
+                f"/api/tasks/{tid}",
+                json={"expected_version": 1, "title": "Stale edit"},
+                headers=headers_a,
+            ).status_code
+            == 409
+        )
+        t_done = client.post(
+            f"/api/tasks/{tid}/complete",
+            json={"expected_version": 2},
+            headers=headers_a,
+        )
+        assert t_done.status_code == 200
+        assert t_done.json()["status"] == "completed"
+        assert (
+            client.delete(
+                f"/api/tasks/{tid}?expected_version=3&confirmed=false",
+                headers=headers_a,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.delete(
+                f"/api/tasks/{tid}?expected_version=3&confirmed=true",
+                headers=headers_a,
+            ).status_code
+            == 200
+        )
+        assert client.get("/api/tasks", headers=headers_a).json()["tasks"] == []
+
+        # Reminders, goals, routines, and check-ins.
+        rem = client.post(
+            "/api/reminders",
+            json={
+                "title": "Evening walk",
+                "scheduled_for": "2026-12-26T18:00:00+05:30",
+                "timezone": "Asia/Kolkata",
+                "recurrence": "daily",
+            },
+            headers=headers_a,
+        )
+        assert rem.status_code == 200
+        rid = rem.json()["reminder_id"]
+        assert len(client.get("/api/reminders", headers=headers_a).json()["reminders"]) == 1
+        assert client.get("/api/reminders", headers=headers_b).json()["reminders"] == []
+        assert client.post(f"/api/reminders/{rid}/cancel", headers=headers_b).status_code == 404
+        assert client.post(f"/api/reminders/{rid}/cancel", headers=headers_a).status_code == 200
+
+        goal = client.post("/api/goals", json={"title": "Ship MVP"}, headers=headers_a)
+        assert goal.status_code == 200
+        rtn = client.post(
+            "/api/routines",
+            json={"title": "Workout", "cadence": "daily"},
+            headers=headers_a,
+        )
+        assert rtn.status_code == 200
+        rtn_id = rtn.json()["routine_id"]
+        assert (
+            client.post(
+                f"/api/routines/{rtn_id}/checkin",
+                json={"local_date": "2026-12-26", "status": "done"},
+                headers=headers_b,
+            ).status_code
+            == 400
+        )
+        chk = client.post(
+            f"/api/routines/{rtn_id}/checkin",
+            json={"local_date": "2026-12-26", "status": "done"},
+            headers=headers_a,
+        )
+        assert chk.status_code == 200
+        records = client.get("/api/life-records", headers=headers_a).json()
+        assert len(records["goals"]) == 1
+        assert len(records["routines"]) == 1
+        assert len(records["checkins"]) == 1
+
+        # Calendar writes reject unconfirmed calls immediately.
+        assert (
+            client.post(
+                "/api/calendar/events",
+                json={
+                    "summary": "Unconfirmed",
+                    "start_iso": "2026-12-26T10:00:00+05:30",
+                    "end_iso": "2026-12-26T11:00:00+05:30",
+                    "confirmed": False,
+                },
+                headers=headers_a,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(
+                "/api/calendar/events/ev_1",
+                json={
+                    "expected_etag": "e1",
+                    "new_start_iso": "2026-12-26T10:00:00+05:30",
+                    "new_end_iso": "2026-12-26T11:00:00+05:30",
+                    "confirmed": False,
+                },
+                headers=headers_a,
+            ).status_code
+            == 400
+        )
 
         # MCP connector catalog lists optional tools disconnected with zero permissions.
         cats = client.get("/api/mcp/connectors", headers=headers_a)
@@ -386,16 +546,22 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
         gcal = next(c for c in cats.json()["connectors"] if c["connector_id"] == "google-calendar")
         assert gcal["status"] == "available"
         assert gcal["permissions_granted"] == 0
-        assert (
-            client.post(
-                "/api/mcp/connectors/google-calendar/disconnect", headers=headers_b
-            ).status_code
-            == 403
-        )
+        assert gcal["connect_available"] is False
         assert (
             client.post(
                 "/api/mcp/connectors/google-calendar/disconnect", headers=headers_a
             ).status_code
+            == 503
+        )
+        notes = next(c for c in cats.json()["connectors"] if c["connector_id"] == "local-notes")
+        assert notes["status"] == "available"
+        assert notes["permissions_granted"] == 0
+        assert (
+            client.post("/api/mcp/connectors/local-notes/disconnect", headers=headers_b).status_code
+            == 403
+        )
+        assert (
+            client.post("/api/mcp/connectors/local-notes/disconnect", headers=headers_a).status_code
             == 200
         )
 
@@ -451,27 +617,9 @@ def test_cli_task_replays_through_app_with_one_saved_task(tmp_path: Path) -> Non
     )
     assert r1.returncode == 0
     d1 = json.loads(r1.stdout)
-    r2 = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "agent_platform",
-            "approve",
-            "--data-dir",
-            str(data_dir),
-            "--approval-id",
-            d1["approval_id"],
-            "--revision",
-            str(d1["revision"]),
-            "--decision",
-            "approve",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert r2.returncode == 0
-    cli_receipt = json.loads(r2.stdout)["result"]["receipts"][0]
+    assert d1["result"]["status"] == "completed"
+    cli_receipt = d1["result"]["receipts"][0]
+    assert cli_receipt["state"] == "verified"
 
     # Point FastAPI at the exact same host.db + checkpoints.db.
     client, _, engine = _make_app(data_dir)

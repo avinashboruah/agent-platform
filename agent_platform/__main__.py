@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from agent_platform import __version__
 from agent_platform.adapters.cli.app import build_local_context, submit_request
+from agent_platform.host.connections.contracts import ConnectionServiceError
 from agent_platform.host.errors import HostError
 from agent_platform.host.permissions.policy import seed_local_task_policy
 from agent_platform.host.runtime import resume_life_agent_approval, run_life_agent_request
@@ -425,15 +426,17 @@ def _handle_serve(args: argparse.Namespace) -> int:
             )
             if os.environ.get(env_var, "").strip()
         )
-        from agent_platform.adapters.calendar.google_calendar_auth import load_token_json
+        from agent_platform.host.connections.google_oauth import (
+            build_google_connection_service,
+        )
         from agent_platform.host.mcp.registry import McpRegistry
 
         mcp_registry = McpRegistry()
-        if load_token_json():
-            mcp_registry.mark_token_connected(
-                "google-calendar",
-                tool_names=("list_events", "create_event", "move_event"),
-            )
+        try:
+            google_connections = build_google_connection_service(engine)
+        except ConnectionServiceError as exc:
+            google_connections = None
+            print(f"Google Calendar connection disabled: {exc}", flush=True)
 
         app = create_app(
             engine=engine,
@@ -449,12 +452,15 @@ def _handle_serve(args: argparse.Namespace) -> int:
             memory_mode=memory_mode if memory_mode == "mem0" else "fake",
             notifications_configured=notifications_configured,
             configured_providers=configured_providers,
+            google_connections=google_connections,
         )
         url_host = f"[{host}]" if ":" in host else host
         print(f"Life Agent UI: http://{url_host}:{args.port}", flush=True)
         if not env_token:
             print(f"Access token (paste in UI login box): {token}", flush=True)
-        uvicorn.run(app, host=host, port=args.port)
+        # OAuth callback URLs carry short-lived code/state query parameters.
+        # Keep them out of the CLI's access logs.
+        uvicorn.run(app, host=host, port=args.port, access_log=False)
         return 0
     finally:
         engine.dispose()

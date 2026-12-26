@@ -20,7 +20,11 @@ from agent_platform.agents.life_agent.harness import build_life_agent_graph
 from agent_platform.host.checkpoints.store import assert_checkpoint_owner, open_checkpointer
 from agent_platform.host.errors import PermissionDeniedError, RequestKeyConflictError
 from agent_platform.host.memory.fake import FakeMemoryProvider
-from agent_platform.host.permissions.policy import revoke_permission, seed_local_task_policy
+from agent_platform.host.permissions.policy import (
+    revoke_permission,
+    seed_local_task_policy,
+    set_permission,
+)
 from agent_platform.host.runtime import (
     LocalHostBridge,
     resume_life_agent_approval,
@@ -70,7 +74,13 @@ def test_graph_approve_restart_replay_and_decline(tmp_path: Path) -> None:
     engine_1 = create_host_engine(host_db)
     try:
         with engine_1.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
 
         paused = run_life_agent_request(
             engine=engine_1,
@@ -159,7 +169,13 @@ def test_fake_checkpoint_resume_cannot_bypass_host_approval(tmp_path: Path) -> N
     engine = create_host_engine(host_db)
     try:
         with engine.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
 
         paused = run_life_agent_request(
             engine=engine,
@@ -199,7 +215,13 @@ def test_checkpoint_owner_check_and_lost_checkpoint_recovery(tmp_path: Path) -> 
     engine = create_host_engine(host_db)
     try:
         with engine.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
 
         paused = run_life_agent_request(
             engine=engine,
@@ -237,7 +259,13 @@ def test_revoked_permission_blocks_resumed_graph(tmp_path: Path) -> None:
     engine = create_host_engine(host_db)
     try:
         with engine.begin() as conn:
-            seed_local_task_policy(conn, tenant_id="local", user_id="user-a", now=BASE_TIME)
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
 
         paused = run_life_agent_request(
             engine=engine,
@@ -304,23 +332,8 @@ def test_terminal_demo_end_to_end_across_subprocesses(tmp_path: Path) -> None:
     )
     assert r1.returncode == 0
     d1 = json.loads(r1.stdout)
-    assert d1["result"]["status"] == "awaiting_approval"
-
-    r2 = cli(
-        "approve",
-        "--data-dir",
-        str(data_dir),
-        "--approval-id",
-        d1["approval_id"],
-        "--revision",
-        str(d1["revision"]),
-        "--decision",
-        "approve",
-    )
-    assert r2.returncode == 0
-    d2 = json.loads(r2.stdout)
-    assert d2["result"]["status"] == "completed"
-    assert d2["result"]["receipts"][0]["state"] == "verified"
+    assert d1["result"]["status"] == "completed"
+    assert d1["result"]["receipts"][0]["state"] == "verified"
 
     # Repeat the original request -> returns original receipt, still 1 task.
     r3 = cli(
@@ -337,10 +350,73 @@ def test_terminal_demo_end_to_end_across_subprocesses(tmp_path: Path) -> None:
     assert r3.returncode == 0
     d3 = json.loads(r3.stdout)
     assert d3["replayed"] is True
-    assert d3["result"]["receipts"] == d2["result"]["receipts"]
+    assert d3["result"]["receipts"] == d1["result"]["receipts"]
 
     listed = cli("tasks", "--data-dir", str(data_dir))
     assert listed.returncode == 0
     tasks_data = json.loads(listed.stdout)["tasks"]
     assert len(tasks_data) == 1
     assert tasks_data[0]["title"] == "Start the job application"
+
+
+def test_pending_approval_does_not_auto_execute_after_policy_change(tmp_path: Path) -> None:
+    """A task staged under `needs_approval` stays paused even after switching to `allow_auto`."""
+    host_db = tmp_path / "host.db"
+    checkpoints_db = tmp_path / "checkpoints.db"
+    upgrade_schema(host_db)
+    engine = create_host_engine(host_db)
+    try:
+        with engine.begin() as conn:
+            seed_local_task_policy(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                tasks_create_effect="needs_approval",
+                now=BASE_TIME,
+            )
+
+        paused = run_life_agent_request(
+            engine=engine,
+            checkpoints_path=checkpoints_db,
+            request=_req(request_key="staged-before-change", text="Wait for approval"),
+            clock=lambda: BASE_TIME,
+        )
+        assert paused.result.status == "awaiting_approval"
+        assert paused.approval_id is not None
+        assert list_tasks(engine, tenant_id="local", user_id="user-a") == []
+
+        # Flip policy to allow_auto after the task was already staged.
+        with engine.begin() as conn:
+            set_permission(
+                conn,
+                tenant_id="local",
+                user_id="user-a",
+                agent_id="life-agent",
+                account_id="local",
+                tool_name="tasks.create",
+                effect="allow_auto",
+                now=BASE_TIME + timedelta(minutes=1),
+            )
+
+        # Replaying the staged request does NOT silently execute it.
+        replayed = run_life_agent_request(
+            engine=engine,
+            checkpoints_path=checkpoints_db,
+            request=_req(request_key="staged-before-change", text="Wait for approval"),
+            clock=lambda: BASE_TIME + timedelta(minutes=2),
+        )
+        assert replayed.result.status == "awaiting_approval"
+        assert list_tasks(engine, tenant_id="local", user_id="user-a") == []
+
+        # Direct executor call on the staged op also refuses to skip approval.
+        bridge = LocalHostBridge(engine, clock=lambda: BASE_TIME + timedelta(minutes=2))
+        receipt = bridge.execute(
+            tenant_id="local",
+            user_id="user-a",
+            operation_id=paused.result.proposals[0].operation_id,
+            expected_revision=1,
+        )
+        assert receipt.state == "needs_approval"
+        assert list_tasks(engine, tenant_id="local", user_id="user-a") == []
+    finally:
+        engine.dispose()
