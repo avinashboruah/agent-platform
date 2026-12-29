@@ -12,6 +12,7 @@ import {
   Smile,
   Target,
   X,
+  UserRound,
 } from "lucide-react";
 import type { ViewId } from "../types";
 
@@ -28,6 +29,7 @@ const MORE_ITEMS: ReadonlyArray<{
   label: string;
   icon: typeof Puzzle;
 }> = [
+  { id: "profile", label: "Your profile", icon: UserRound },
   { id: "plans", label: "Reminders & Goals", icon: Target },
   { id: "skills", label: "Skills", icon: Puzzle },
   { id: "tools", label: "Tools", icon: Plug },

@@ -10,7 +10,10 @@ import type {
   ModelsOverview,
   PendingApproval,
   PresetsResponse,
+  ProgressStep,
   ReminderItem,
+  ProfileAnswers,
+  UserProfile,
   RequestSubmitResponse,
   SkillItem,
   TaskItem,
@@ -24,6 +27,17 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+export function createRequestKey(prefix = "web"): string {
+  const id = globalThis.crypto?.randomUUID?.()
+    ?? `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${id}`;
+}
+
+export function browserTimezone(): string {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; }
+  catch { return "UTC"; }
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -43,6 +57,21 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getProfile() {
+    return requestJson<UserProfile>("/api/profile", { cache: "no-store" });
+  },
+  saveProfile(expectedRevision: number, action: "draft" | "confirm" | "skip", answers?: ProfileAnswers) {
+    return requestJson<UserProfile>("/api/profile", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expected_revision: expectedRevision, action, answers: answers ?? null }),
+    });
+  },
+  clearProfile(expectedRevision: number) {
+    return requestJson<UserProfile>("/api/profile", {
+      method: "DELETE", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expected_revision: expectedRevision }),
+    });
+  },
   transcribeVoice(audio: Blob, signal: AbortSignal) {
     return requestJson<{ text: string; language: string }>("/api/speech/transcribe", {
       method: "POST", headers: { "Content-Type": audio.type || "audio/webm" }, body: audio, signal,
@@ -146,14 +175,17 @@ export const api = {
   getReminders() {
     return requestJson<{ reminders: ReminderItem[] }>("/api/reminders");
   },
-  createReminder(title: string, scheduledForIso: string, recurrence: "once" | "daily") {
-    return requestJson<ReminderItem>("/api/reminders", {
+  createReminder(title: string, scheduledForIso: string, recurrence: "once" | "daily", requestKey: string, timezone = browserTimezone()) {
+    return requestJson<Pick<ReminderItem, "reminder_id" | "title" | "scheduled_for" | "recurrence" | "state"> & {
+      duplicate: boolean; replayed: boolean; message: string; operation_id: string;
+    }>("/api/reminders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         title,
+        request_key: requestKey,
         scheduled_for: scheduledForIso,
-        timezone: "Asia/Kolkata",
+        timezone,
         recurrence,
       }),
     });
@@ -217,6 +249,18 @@ export const api = {
   getSkills() {
     return requestJson<{ skills: SkillItem[] }>("/api/skills");
   },
+  enableSkill(skillId: string) {
+    return requestJson<SkillItem>(`/api/skills/${encodeURIComponent(skillId)}/enable`, {
+      method: "POST",
+    });
+  },
+  disableSkill(skillId: string, agentId = "life-agent") {
+    return requestJson<SkillItem>(`/api/skills/${encodeURIComponent(skillId)}/disable`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: agentId }),
+    });
+  },
   getConnectors() {
     return requestJson<{ connectors: McpConnector[] }>("/api/mcp/connectors");
   },
@@ -252,18 +296,81 @@ export const api = {
       },
     );
   },
-  submitRequest(text: string, mode: "preview" | "execute", requestKey?: string) {
+  submitRequest(text: string, mode: "preview" | "execute", requestKey?: string, timezone = browserTimezone()) {
     return requestJson<RequestSubmitResponse>("/api/requests", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         version: "1",
         text,
-        request_key: requestKey?.trim() || `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        timezone: "Asia/Kolkata",
+        request_key: requestKey?.trim() || createRequestKey(),
+        timezone,
         mode,
       }),
     });
+  },
+  async submitRequestStream(
+    text: string,
+    mode: "preview" | "execute",
+    onStep: (step: ProgressStep) => void,
+    requestKey?: string,
+    timezone = browserTimezone(),
+  ): Promise<RequestSubmitResponse> {
+    const res = await fetch("/api/requests/stream", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        version: "1",
+        text,
+        request_key:
+          requestKey?.trim() || createRequestKey(),
+        timezone,
+        mode,
+      }),
+    });
+    if (!res.ok || !res.body) {
+      const msg = await res.text().catch(() => "Request failed.");
+      throw new ApiError(res.status, msg || "Request failed.");
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalPayload: RequestSubmitResponse | null = null;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) {
+        const dataLine = frame
+          .split("\n")
+          .find((line) => line.startsWith("data: "));
+        if (!dataLine) continue;
+        const envelope = JSON.parse(dataLine.slice(6)) as {
+          type: string;
+          payload_json: string;
+        };
+        const payload = JSON.parse(envelope.payload_json) as Record<string, unknown>;
+        if (envelope.type === "activity") {
+          onStep({
+            step: String(payload.step ?? "step"),
+            label: String(payload.label ?? "Working..."),
+            skill_name:
+              typeof payload.skill_name === "string" ? payload.skill_name : undefined,
+          });
+        } else if (envelope.type === "error") {
+          throw new Error(String(payload.message ?? "Request failed."));
+        } else if (envelope.type === "done") {
+          finalPayload = payload as unknown as RequestSubmitResponse;
+        }
+      }
+    }
+    if (!finalPayload) {
+      throw new Error("Connection closed before the reply finished.");
+    }
+    return finalPayload;
   },
   getMemory() {
     return requestJson<MemoryListResponse>("/api/memory");

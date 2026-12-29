@@ -12,8 +12,15 @@ from typing import Any
 from langgraph.types import Command
 from sqlalchemy import Engine, and_, select
 
+from agent_platform.adapters.models.gemini_decision import GeminiDecisionRouter
 from agent_platform.adapters.models.scripted import ScriptedModel
-from agent_platform.agents.life_agent.agent import LifeAgent, RegisteredAction, TaskModel
+from agent_platform.agents.life_agent.agent import (
+    LifeAgent,
+    ProgressEmitter,
+    RegisteredAction,
+    TaskModel,
+    ensure_honest_reply,
+)
 from agent_platform.agents.life_agent.harness import build_life_agent_graph, state_to_result
 from agent_platform.host.approvals.service import (
     ApprovalDecision,
@@ -34,6 +41,9 @@ from agent_platform.host.operations.service import (
     register_request_operation,
 )
 from agent_platform.host.permissions.policy import evaluate_policy
+from agent_platform.host.profile.store import ProfileStore
+from agent_platform.host.skills.router import SkillRouter
+from agent_platform.host.skills.store import SkillCatalogStore
 from agent_platform.host.storage.schema import approvals
 from agent_platform.host.tools.executor import execute_operation
 from agent_platform.shared.contracts import ActionReceipt, AgentResult, HostRequest, ProposedAction
@@ -176,6 +186,129 @@ class RunOutcome:
     approval_id: str | None = None
     revision: int | None = None
     replayed: bool = False
+    used_skill: str | None = None
+    suggested_tasks: tuple[str, ...] = ()
+    suggested_reminders: tuple[dict[str, str], ...] = ()
+
+
+def _collect_replayed_extras(
+    *,
+    bridge: LocalHostBridge,
+    request: HostRequest,
+    raw_extras_json: str | None,
+    primary_result: AgentResult,
+) -> AgentResult:
+    """Attach receipts/proposals for extra tasks (:t2..:t5) on replay without re-executing."""
+    if not raw_extras_json:
+        return primary_result
+    raw_items = json.loads(raw_extras_json)
+    if not isinstance(raw_items, list) or not raw_items:
+        return primary_result
+    extra_proposals: list[ProposedAction] = []
+    extra_receipts: list[ActionReceipt] = []
+    for idx, item in enumerate(raw_items, start=2):
+        proposal = ProposedAction.model_validate_json(json.dumps(item))
+        child_req = request.model_copy(update={"request_key": f"{request.request_key}:t{idx}"})
+        reg = bridge.register_and_check(child_req, proposal)
+        bound = proposal.model_copy(
+            update={
+                "operation_id": reg.operation_id,
+                "revision": reg.revision,
+                "canonical_args_json": reg.canonical_args_json,
+            }
+        )
+        extra_proposals.append(bound)
+        if reg.existing_receipt is not None:
+            extra_receipts.append(reg.existing_receipt)
+    return primary_result.model_copy(
+        update={
+            "proposals": (*primary_result.proposals, *extra_proposals),
+            "receipts": (*primary_result.receipts, *extra_receipts),
+            "reply": "\n\n".join(
+                [
+                    primary_result.reply,
+                    *[
+                        receipt.message
+                        for receipt in extra_receipts
+                        if receipt.reason == "reminder_already_exists"
+                        and receipt.message not in primary_result.reply
+                    ],
+                ]
+            ),
+        }
+    )
+
+
+def _execute_extra_proposals(
+    *,
+    bridge: LocalHostBridge,
+    request: HostRequest,
+    raw_extras_json: str | None,
+    primary_result: AgentResult,
+    on_event: ProgressEmitter | None,
+    stage_only: bool = False,
+) -> AgentResult:
+    """Register (and execute when permitted) extra tasks (2..5) via the single host executor."""
+    if not raw_extras_json or request.mode != "execute":
+        return primary_result
+    raw_items = json.loads(raw_extras_json)
+    if not isinstance(raw_items, list) or not raw_items:
+        return primary_result
+
+    extra_proposals: list[ProposedAction] = []
+    extra_receipts: list[ActionReceipt] = []
+    for idx, item in enumerate(raw_items, start=2):
+        proposal = ProposedAction.model_validate_json(json.dumps(item))
+        child_req = request.model_copy(update={"request_key": f"{request.request_key}:t{idx}"})
+        if on_event is not None:
+            if proposal.tool_name == "reminders.create":
+                label = (
+                    f"Staging reminder {idx} for approval"
+                    if stage_only
+                    else f"Setting reminder {idx}"
+                )
+            else:
+                label = f"Staging task {idx} for approval" if stage_only else f"Saving task {idx}"
+            on_event({"step": "saving", "label": label})
+        reg = bridge.register_and_check(child_req, proposal)
+        bound = proposal.model_copy(
+            update={
+                "operation_id": reg.operation_id,
+                "revision": reg.revision,
+                "canonical_args_json": reg.canonical_args_json,
+            }
+        )
+        extra_proposals.append(bound)
+        if reg.existing_receipt is not None:
+            extra_receipts.append(reg.existing_receipt)
+            continue
+        if stage_only or reg.policy == "needs_approval" or reg.state == "needs_approval":
+            continue
+        rcpt = bridge.execute(
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            operation_id=reg.operation_id,
+            expected_revision=reg.revision,
+        )
+        extra_receipts.append(rcpt)
+
+    return primary_result.model_copy(
+        update={
+            "proposals": (*primary_result.proposals, *extra_proposals),
+            "receipts": (*primary_result.receipts, *extra_receipts),
+            "reply": "\n\n".join(
+                [
+                    primary_result.reply,
+                    *[
+                        receipt.message
+                        for receipt in extra_receipts
+                        if receipt.reason == "reminder_already_exists"
+                        and receipt.message not in primary_result.reply
+                    ],
+                ]
+            ),
+        }
+    )
 
 
 def run_life_agent_request(
@@ -185,6 +318,10 @@ def run_life_agent_request(
     request: HostRequest,
     model: TaskModel | None = None,
     memory: MemoryProvider | None = None,
+    skill_store: SkillCatalogStore | None = None,
+    skill_router: SkillRouter | None = None,
+    decision_router: GeminiDecisionRouter | None = None,
+    on_event: ProgressEmitter | None = None,
     clock: Callable[[], datetime] = _utc_now,
     approval_ttl: timedelta = timedelta(minutes=15),
 ) -> RunOutcome:
@@ -196,11 +333,73 @@ def run_life_agent_request(
         request_key=request.request_key,
     )
     bridge = LocalHostBridge(engine, clock=clock, approval_ttl=approval_ttl)
-    agent = LifeAgent(model=model or ScriptedModel(), memory=memory or FakeMemoryProvider())
+
+    # Single-call Gemini Decision 2 check (cloud_allowed only): skill choice + action intent.
+    pre_skill_id: str | None = None
+    allow_auto_tasks: bool | None = None
+    allow_auto_reminders: bool | None = None
+    decision_ran = False
+    if (
+        decision_router is not None
+        and decision_router.configured
+        and request.privacy_policy == "cloud_allowed"
+        and request.mode == "execute"
+    ):
+        enabled_menu = (
+            skill_store.enabled_summaries(
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                agent_id=request.agent_id,
+            )
+            if skill_store is not None
+            else []
+        )
+        decision = decision_router.decide(
+            text=request.text,
+            enabled_skills=enabled_menu,
+            privacy_policy=request.privacy_policy,
+        )
+        if decision.action_intent is not None:
+            decision_ran = True
+            pre_skill_id = decision.skill_id
+            allow_auto_tasks = decision.allow_auto_tasks
+            allow_auto_reminders = decision.allow_auto_reminders
+
+    def _resolve_skill(req: HostRequest, active_model: TaskModel) -> tuple[str | None, str | None]:
+        if skill_store is None:
+            return None, None
+        if decision_ran:
+            guidance = skill_store.load_verified_guidance(
+                tenant_id=req.tenant_id,
+                user_id=req.user_id,
+                agent_id=req.agent_id,
+                skill_id=pre_skill_id,
+            )
+            if guidance is None or pre_skill_id is None:
+                return None, None
+            menu = skill_store.enabled_summaries(
+                tenant_id=req.tenant_id, user_id=req.user_id, agent_id=req.agent_id
+            )
+            name = next((s.name for s in menu if s.skill_id == pre_skill_id), pre_skill_id)
+            return name, guidance
+        return skill_store.resolve_skill_and_guidance(req, active_model, router=skill_router)
+
+    resolver = _resolve_skill if skill_store is not None else None
+    agent = LifeAgent(
+        model=model or ScriptedModel(),
+        memory=memory or FakeMemoryProvider(),
+        skill_guidance_resolver=resolver,
+        on_event=on_event,
+        allow_auto_tasks=allow_auto_tasks,
+        allow_auto_reminders=allow_auto_reminders,
+        personal_context=ProfileStore(engine).agent_context,
+    )
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
 
     with open_checkpointer(checkpoints_path) as saver:
-        graph = build_life_agent_graph(agent=agent, bridge=bridge, checkpointer=saver)
+        graph = build_life_agent_graph(
+            agent=agent, bridge=bridge, checkpointer=saver, on_event=on_event
+        )
         existing_snapshot = graph.get_state(config)
         if existing_snapshot.values:
             assert_checkpoint_owner(
@@ -209,8 +408,20 @@ def run_life_agent_request(
                 user_id=request.user_id,
                 agent_id=request.agent_id,
             )
+            raw_proposal = existing_snapshot.values.get("proposal_json")
+            if not raw_proposal:
+                return RunOutcome(
+                    result=state_to_result(existing_snapshot.values),  # type: ignore[arg-type]
+                    thread_id=thread_id,
+                    replayed=True,
+                    used_skill=existing_snapshot.values.get("used_skill"),
+                    suggested_tasks=tuple(existing_snapshot.values.get("suggested_tasks") or ()),
+                    suggested_reminders=tuple(
+                        existing_snapshot.values.get("suggested_reminders") or ()
+                    ),
+                )
             # Re-verify request key intent via host DB before returning cached graph state.
-            proposal = ProposedAction.model_validate_json(existing_snapshot.values["proposal_json"])
+            proposal = ProposedAction.model_validate_json(raw_proposal)
             reg = bridge.register_and_check(request, proposal)
             if reg.existing_receipt is not None:
                 merged = dict(existing_snapshot.values)
@@ -219,12 +430,23 @@ def run_life_agent_request(
                     "completed" if reg.existing_receipt.state == "verified" else "failed"
                 )
                 merged["reply"] = reg.existing_receipt.message
+                replayed_res = _collect_replayed_extras(
+                    bridge=bridge,
+                    request=request,
+                    raw_extras_json=existing_snapshot.values.get("extra_proposals_json"),
+                    primary_result=state_to_result(merged),  # type: ignore[arg-type]
+                )
                 return RunOutcome(
-                    result=state_to_result(merged),  # type: ignore[arg-type]
+                    result=replayed_res,
                     thread_id=thread_id,
                     approval_id=reg.approval_id,
                     revision=reg.revision,
                     replayed=True,
+                    used_skill=existing_snapshot.values.get("used_skill"),
+                    suggested_tasks=tuple(existing_snapshot.values.get("suggested_tasks") or ()),
+                    suggested_reminders=tuple(
+                        existing_snapshot.values.get("suggested_reminders") or ()
+                    ),
                 )
             if existing_snapshot.next:
                 return RunOutcome(
@@ -240,6 +462,11 @@ def run_life_agent_request(
                     approval_id=reg.approval_id,
                     revision=reg.revision,
                     replayed=True,
+                    used_skill=existing_snapshot.values.get("used_skill"),
+                    suggested_tasks=tuple(existing_snapshot.values.get("suggested_tasks") or ()),
+                    suggested_reminders=tuple(
+                        existing_snapshot.values.get("suggested_reminders") or ()
+                    ),
                 )
 
         initial_state: dict[str, Any] = {
@@ -256,6 +483,9 @@ def run_life_agent_request(
             "unresolved": [],
         }
         output = graph.invoke(initial_state, config=config)
+        used_skill = output.get("used_skill")
+        suggested_tasks = tuple(output.get("suggested_tasks") or ())
+        suggested_reminders = tuple(output.get("suggested_reminders") or ())
         if "__interrupt__" in output:
             proposal = ProposedAction.model_validate_json(output["proposal_json"])
             model_reply = output.get("reply")
@@ -264,26 +494,56 @@ def run_life_agent_request(
                 if isinstance(model_reply, str) and model_reply.strip()
                 else f"Approval required before saving '{request.text}'."
             )
+            primary_pending = AgentResult(
+                request_id=request.request_id,
+                status="awaiting_approval",
+                proposals=(proposal,),
+                receipts=(),
+                unresolved=("Awaiting explicit user approval.",),
+                reply=pending_reply,
+            )
+            # Issue #3 fix: also stage tasks 2..5 for approval instead of dropping them.
+            staged_result = _execute_extra_proposals(
+                bridge=bridge,
+                request=request,
+                raw_extras_json=output.get("extra_proposals_json"),
+                primary_result=primary_pending,
+                on_event=on_event,
+                stage_only=True,
+            )
             return RunOutcome(
-                result=AgentResult(
-                    request_id=request.request_id,
-                    status="awaiting_approval",
-                    proposals=(proposal,),
-                    receipts=(),
-                    unresolved=("Awaiting explicit user approval.",),
-                    reply=pending_reply,
-                ),
+                result=staged_result,
                 thread_id=thread_id,
                 approval_id=output.get("approval_id"),
                 revision=output.get("revision"),
                 replayed=bool(output.get("replayed", False)),
+                used_skill=used_skill,
+                suggested_tasks=suggested_tasks,
+                suggested_reminders=suggested_reminders,
             )
+        final_result = _execute_extra_proposals(
+            bridge=bridge,
+            request=request,
+            raw_extras_json=output.get("extra_proposals_json"),
+            primary_result=state_to_result(output),
+            on_event=on_event,
+        )
+        if request.mode == "execute" and final_result.status == "completed":
+            has_verified = any(r.state == "verified" for r in final_result.receipts)
+            checked_reply = ensure_honest_reply(
+                final_result.reply, has_verified_receipt=has_verified
+            )
+            if checked_reply != final_result.reply:
+                final_result = final_result.model_copy(update={"reply": checked_reply})
         return RunOutcome(
-            result=state_to_result(output),
+            result=final_result,
             thread_id=thread_id,
             approval_id=output.get("approval_id"),
             revision=output.get("revision"),
             replayed=bool(output.get("replayed", False)),
+            used_skill=used_skill,
+            suggested_tasks=suggested_tasks,
+            suggested_reminders=suggested_reminders,
         )
 
 
@@ -331,7 +591,11 @@ def resume_life_agent_approval(
         request_key=op.request_key,
     )
     bridge = LocalHostBridge(engine, clock=clock)
-    agent = LifeAgent(model=model or ScriptedModel(), memory=memory or FakeMemoryProvider())
+    agent = LifeAgent(
+        model=model or ScriptedModel(),
+        memory=memory or FakeMemoryProvider(),
+        personal_context=ProfileStore(engine).agent_context,
+    )
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
 
     with open_checkpointer(checkpoints_path) as saver:

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from collections.abc import Callable
+import threading
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +25,7 @@ from agent_platform.adapters.livekit.token import (
     is_voice_configured,
     mint_voice_token,
 )
+from agent_platform.adapters.models.gemini_decision import GeminiDecisionRouter
 from agent_platform.adapters.models.google_genai import ModelProviderError
 from agent_platform.adapters.models.policy_guard import ModelDisclosureError
 from agent_platform.adapters.models.registry import ModelSettingsStore
@@ -40,6 +43,7 @@ from agent_platform.host.api.auth import (
 from agent_platform.host.api.events import EventLog, format_sse
 from agent_platform.host.api.models_routes import models_router
 from agent_platform.host.api.presets import CURATED_PRESETS, PresetId, PresetStore, ToneMode
+from agent_platform.host.api.profile_routes import profile_router
 from agent_platform.host.api.speech import speech_router
 from agent_platform.host.approvals.service import ApprovalDecision, cancel_operation
 from agent_platform.host.connections.contracts import ConnectionServiceError
@@ -56,13 +60,23 @@ from agent_platform.host.memory.service import (
     HostMemoryService,
     MemoryBackendError,
 )
-from agent_platform.host.runtime import resume_life_agent_approval, run_life_agent_request
-from agent_platform.host.scheduler.reminders import (
-    cancel_reminder,
-    create_reminder,
-    list_reminders,
+from agent_platform.host.permissions.policy import evaluate_policy
+from agent_platform.host.profile.store import ProfileStore
+from agent_platform.host.runtime import (
+    LocalHostBridge,
+    resume_life_agent_approval,
+    run_life_agent_request,
 )
+from agent_platform.host.scheduler.reminders import (
+    ReminderRecord,
+    cancel_reminder,
+    get_reminder,
+    list_reminders,
+    reminder_delivery_states,
+)
+from agent_platform.host.scheduler.service import ReminderDeliveryService
 from agent_platform.host.skills.loader import SkillManager, SkillValidationError
+from agent_platform.host.skills.store import SkillCatalogStore
 from agent_platform.host.storage.schema import approvals, operations, receipts
 from agent_platform.host.tools.life_records import (
     CheckinStatus,
@@ -82,7 +96,13 @@ from agent_platform.host.tools.tasks import (
     list_tasks,
     update_task_conn,
 )
-from agent_platform.shared.contracts import ClientInput, HostContext, SafeError, bind_host_request
+from agent_platform.shared.contracts import (
+    ClientInput,
+    HostContext,
+    ProposedAction,
+    SafeError,
+    bind_host_request,
+)
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _STATIC_INDEX = _STATIC_DIR / "index.html"
@@ -170,6 +190,7 @@ class TaskCompleteBody(_StrictBody):
 
 
 class ReminderCreateBody(_StrictBody):
+    request_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
     title: str = Field(min_length=1, max_length=200)
     message: str = Field(default="", max_length=1000)
     scheduled_for: str = Field(min_length=1, max_length=64)
@@ -233,7 +254,7 @@ def create_app(
     privacy_policy: Literal["local_only", "cloud_allowed"] = "local_only",
     model_name: str = "scripted (offline)",
     memory_mode: str = "fake",
-    notifications_configured: bool = False,
+    notification_service: ReminderDeliveryService | None = None,
     voice_configured: bool | None = None,
     configured_providers: tuple[str, ...] = (),
     google_connections: OAuthConnectionService | None = None,
@@ -246,9 +267,15 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         try:
+            if notification_service is not None:
+                await run_in_threadpool(notification_service.start)
             yield
         finally:
-            await speech.close()
+            try:
+                if notification_service is not None:
+                    await run_in_threadpool(notification_service.stop)
+            finally:
+                await speech.close()
 
     app = FastAPI(
         title="Agent Platform Host",
@@ -258,6 +285,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.include_router(speech_router(speech, sessions, allowed_origins))
+    app.include_router(profile_router(ProfileStore(engine), sessions, allowed_origins, clock))
     model_store = ModelSettingsStore(checkpoints_path.parent / "model_settings.json")
     app.include_router(
         models_router(
@@ -274,6 +302,8 @@ def create_app(
         else None
     )
     skill_mgr = skills or SkillManager(allowlist={})
+    skill_store = SkillCatalogStore(engine)
+    decision_router = GeminiDecisionRouter() if privacy_policy == "cloud_allowed" else None
     mcp_mgr = mcp_registry or McpRegistry()
     mem_svc = memory_service or HostMemoryService(
         backend=FakeMemoryBackend(),
@@ -353,7 +383,15 @@ def create_app(
             "model_name": overview["active"]["model_name"],
             "privacy_policy": privacy_policy,
             "memory_mode": memory_mode,
-            "notifications_configured": notifications_configured,
+            "notifications_configured": bool(
+                notification_service is not None
+                and notification_service.running
+                and notification_service.serves(
+                    tenant_id=principal.tenant_id,
+                    user_id=principal.user_id,
+                    account_id=principal.account_id,
+                )
+            ),
             "voice_configured": (
                 is_voice_configured() if voice_configured is None else voice_configured
             ),
@@ -629,6 +667,8 @@ def create_app(
                 request=host_req,
                 model=active_model,
                 memory=memory,
+                skill_store=skill_store,
+                decision_router=decision_router,
                 clock=clock,
             )
         except ModelDisclosureError as exc:
@@ -698,9 +738,111 @@ def create_app(
                 "approval_id": outcome.approval_id,
                 "revision": outcome.revision,
                 "replayed": outcome.replayed,
+                "used_skill": outcome.used_skill,
+                "suggested_tasks": list(outcome.suggested_tasks),
+                "suggested_reminders": list(outcome.suggested_reminders),
                 "result": outcome.result.model_dump(mode="json"),
             },
         )
+
+    @app.post("/api/requests/stream")
+    async def submit_request_stream_route(request: Request) -> StreamingResponse:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        request_id = f"req_{uuid4().hex}"
+        try:
+            raw = await request.json()
+            client_input = ClientInput.model_validate(raw)
+        except ValidationError, ValueError, json.JSONDecodeError:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid request. Check version, text, request_key, timezone, and mode.",
+            ) from None
+
+        context = HostContext(
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            actor_id=principal.actor_id,
+            agent_id="life-agent",
+            account_id=principal.account_id,
+            session_id=principal.session_id,
+            source="web",
+            privacy_policy=privacy_policy,
+        )
+        host_req = bind_host_request(client_input, context, request_id=request_id)
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        def _push_event(event_type: Literal["activity", "error", "done"], payload: dict[str, Any]):
+            ev = events.append(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                request_id=request_id,
+                event_type=event_type,
+                payload=payload,
+            )
+            loop.call_soon_threadsafe(queue.put_nowait, format_sse(ev))
+
+        def _worker() -> None:
+            try:
+                active_model = model_store.resolve_active_model(
+                    principal.tenant_id,
+                    principal.user_id,
+                    fallback_model=model,
+                    privacy_policy=privacy_policy,
+                )
+                outcome = run_life_agent_request(
+                    engine=engine,
+                    checkpoints_path=checkpoints_path,
+                    request=host_req,
+                    model=active_model,
+                    memory=memory,
+                    skill_store=skill_store,
+                    decision_router=decision_router,
+                    on_event=lambda data: _push_event("activity", dict(data)),
+                    clock=clock,
+                )
+                if outcome.result.proposals:
+                    request_ops[(principal.tenant_id, principal.user_id, request_id)] = (
+                        outcome.result.proposals[0].operation_id
+                    )
+                _push_event(
+                    "done",
+                    {
+                        "request_id": request_id,
+                        "approval_id": outcome.approval_id,
+                        "revision": outcome.revision,
+                        "replayed": outcome.replayed,
+                        "used_skill": outcome.used_skill,
+                        "suggested_tasks": list(outcome.suggested_tasks),
+                        "suggested_reminders": list(outcome.suggested_reminders),
+                        "result": outcome.result.model_dump(mode="json"),
+                    },
+                )
+            except ModelDisclosureError as exc:
+                _push_event("error", {"code": "privacy_policy_blocked", "message": str(exc)})
+            except ModelProviderError as exc:
+                _push_event("error", {"code": "model_provider_error", "message": str(exc)})
+            except HostError as exc:
+                _push_event("error", {"code": exc.code, "message": exc.message})
+            except Exception:
+                logging.getLogger(__name__).exception("Streaming request failed")
+                _push_event(
+                    "error", {"code": "internal_error", "message": "Request failed unexpectedly."}
+                )
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        async def _gen() -> AsyncIterator[str]:
+            while True:
+                chunk = await queue.get()
+                if chunk is None:
+                    break
+                yield chunk
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")
 
     @app.get("/api/requests/{request_id}/events")
     async def stream_request_events(
@@ -976,6 +1118,37 @@ def create_app(
     async def list_reminders_route(request: Request) -> dict[str, Any]:
         principal = authenticate_request(request, sessions)
         items = list_reminders(engine, tenant_id=principal.tenant_id, user_id=principal.user_id)
+        delivery = reminder_delivery_states(
+            engine,
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+        )
+        configured = bool(
+            notification_service is not None
+            and notification_service.running
+            and notification_service.serves(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                account_id=principal.account_id,
+            )
+        )
+
+        def notification_status(reminder: ReminderRecord) -> str:
+            state = delivery.get(reminder.reminder_id, {}).get("state") or "scheduled"
+            if reminder.state in {"cancelled", "paused"}:
+                return reminder.state
+            if reminder.channel != "apprise":
+                return "test_only"
+            if not configured and state in {"scheduled", "claimed"}:
+                return "not_configured"
+            if (
+                notification_service is not None
+                and notification_service.last_error
+                and state in {"scheduled", "claimed"}
+            ):
+                return "worker_error"
+            return state
+
         return {
             "reminders": [
                 {
@@ -987,6 +1160,9 @@ def create_app(
                     "local_time": r.local_time,
                     "recurrence": r.recurrence,
                     "state": r.state,
+                    "notification_status": notification_status(r),
+                    "notification_reason": delivery.get(r.reminder_id, {}).get("reason"),
+                    "duplicate_of": r.duplicate_of,
                 }
                 for r in items
             ]
@@ -998,30 +1174,108 @@ def create_app(
         principal = authenticate_request(request, sessions)
         try:
             body = ReminderCreateBody.model_validate(await request.json())
-            scheduled_dt = datetime.fromisoformat(body.scheduled_for)
-            if scheduled_dt.tzinfo is None:
-                raise ValueError("scheduled_for must include timezone offset.")
-            rem = create_reminder(
+            scheduled = datetime.fromisoformat(body.scheduled_for)
+            if scheduled.tzinfo is None:
+                raise ValueError("Time zone offset is required.")
+            host_request = bind_host_request(
+                ClientInput(
+                    text=f"Create reminder: {body.title}",
+                    request_key=body.request_key,
+                    timezone=body.timezone,
+                    mode="execute",
+                ),
+                HostContext(
+                    tenant_id=principal.tenant_id,
+                    user_id=principal.user_id,
+                    actor_id=principal.actor_id,
+                    agent_id="life-agent",
+                    account_id=principal.account_id,
+                    session_id=principal.session_id,
+                    source="web",
+                    privacy_policy=privacy_policy,
+                ),
+                request_id=f"req_{uuid4().hex}",
+            )
+            proposal = ProposedAction.from_args(
+                operation_id="op_reminder_hint",
+                revision=1,
+                tool_name="reminders.create",
+                provider="local",
+                account_id=principal.account_id,
+                sources=("user",),
+                args={
+                    "title": body.title,
+                    "message": body.message.strip() or body.title.strip(),
+                    "scheduled_for": scheduled.astimezone(UTC).isoformat(),
+                    "timezone": body.timezone,
+                    "recurrence": body.recurrence,
+                },
+            )
+        except ValidationError, ValueError, json.JSONDecodeError:
+            raise HTTPException(
+                status_code=400, detail="Invalid reminder payload or request key."
+            ) from None
+
+        def save():
+            with engine.connect() as conn:
+                policy = evaluate_policy(
+                    conn,
+                    tenant_id=principal.tenant_id,
+                    user_id=principal.user_id,
+                    agent_id="life-agent",
+                    account_id=principal.account_id,
+                    tool_name="reminders.create",
+                    sources=("user",),
+                    request_source="web",
+                )
+            if policy != "allow_auto":
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "Reminder creation requires permission or approval. Use chat for approval."
+                    ),
+                )
+            bridge = LocalHostBridge(engine, clock=clock)
+            registered = bridge.register_and_check(host_request, proposal)
+            if registered.policy != "allow_auto":
+                raise HTTPException(
+                    status_code=403, detail="Permission changed. Review the action in Needs You."
+                )
+            receipt = bridge.execute(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                operation_id=registered.operation_id,
+                expected_revision=registered.revision,
+            )
+            if receipt.state != "verified" or receipt.target is None:
+                status = 403 if receipt.reason == "permission_denied" else 409
+                raise HTTPException(status_code=status, detail=receipt.message)
+            rem = get_reminder(
                 engine,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
-                account_id=principal.account_id,
-                title=body.title,
-                message=body.message.strip() or body.title.strip(),
-                timezone=body.timezone,
-                scheduled_for=scheduled_dt,
-                recurrence=body.recurrence,
-                now=clock(),
+                reminder_id=receipt.target,
             )
-        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=400, detail="Invalid reminder payload.") from exc
-        return {
-            "reminder_id": rem.reminder_id,
-            "title": rem.title,
-            "scheduled_for": rem.scheduled_for,
-            "recurrence": rem.recurrence,
-            "state": rem.state,
-        }
+            return {
+                "reminder_id": rem.reminder_id,
+                "title": rem.title,
+                "scheduled_for": rem.scheduled_for,
+                "recurrence": rem.recurrence,
+                "state": rem.state,
+                "duplicate": receipt.reason == "reminder_already_exists",
+                "replayed": registered.replayed,
+                "message": (
+                    "This request was already processed. No new reminder was created."
+                    if registered.replayed
+                    else receipt.message
+                ),
+                "operation_id": registered.operation_id,
+            }
+
+        try:
+            return await run_in_threadpool(save)
+        except HostError as error:
+            raise HTTPException(status_code=409, detail=error.message) from None
 
     @app.post("/api/reminders/{reminder_id}/cancel")
     async def cancel_reminder_route(reminder_id: str, request: Request) -> dict[str, Any]:
@@ -1196,19 +1450,45 @@ def create_app(
 
     @app.get("/api/skills")
     async def list_skills(request: Request) -> dict[str, Any]:
-        authenticate_request(request, sessions)
-        return {
-            "skills": [
-                {
-                    "id": s.manifest.id,
-                    "version": s.manifest.version,
-                    "enabled_for_agents": sorted(s.enabled_for_agents),
-                    "helpers_enabled": s.helpers_enabled,
-                    "workflows": list(s.capabilities.workflows.keys()),
-                }
-                for s in skill_mgr.list_installed()
-            ]
-        }
+        principal = authenticate_request(request, sessions)
+        catalog_items = skill_store.list_for_user(
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            agent_id="life-agent",
+        )
+        seen_ids = {item["id"] for item in catalog_items}
+        admin_items = [
+            {
+                "id": s.manifest.id,
+                "name": s.manifest.name or s.manifest.id.replace("-", " ").title(),
+                "description": s.manifest.description,
+                "version": s.manifest.version,
+                "enabled_for_agents": sorted(s.enabled_for_agents),
+                "helpers_enabled": s.helpers_enabled,
+                "permissions_granted": 0,
+                "workflows": list(s.capabilities.workflows.keys()),
+            }
+            for s in skill_mgr.list_installed()
+            if s.manifest.id not in seen_ids
+        ]
+        return {"skills": [*catalog_items, *admin_items]}
+
+    @app.post("/api/skills/{skill_id}/enable")
+    async def enable_catalog_skill(skill_id: str, request: Request) -> dict[str, Any]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            item = skill_store.set_enabled(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                agent_id="life-agent",
+                skill_id=skill_id,
+                enabled=True,
+                now=clock(),
+            )
+        except (ValueError, SkillValidationError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return item
 
     @app.post("/api/skills/install")
     async def install_skill(request: Request) -> dict[str, Any]:
@@ -1253,6 +1533,15 @@ def create_app(
     async def disable_skill(skill_id: str, request: Request) -> dict[str, Any]:
         require_json_and_origin(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
+        if skill_store.has_skill(skill_id):
+            return skill_store.set_enabled(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                agent_id="life-agent",
+                skill_id=skill_id,
+                enabled=False,
+                now=clock(),
+            )
         require_admin(principal)
         try:
             body = SkillAssignBody.model_validate(await request.json())

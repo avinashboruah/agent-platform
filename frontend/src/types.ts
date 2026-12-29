@@ -8,8 +8,32 @@ export type ViewId =
   | "skills"
   | "tools"
   | "personality"
+  | "profile"
   | "activity"
   | "settings";
+
+export type ProfileSituation = "working" | "studying" | "job_search" | "business" | "caregiving" | "mixed";
+export type ProfileObstacle = "choosing" | "starting" | "switching" | "remembering" | "estimating" | "changes";
+export type ProfileSupport = "next_action" | "day_plan" | "small_steps" | "check_ins";
+export interface ProfileGoal {
+  goal_id: string | null; version: number | null; title: string; target_date: string | null; main: boolean;
+}
+export interface ProfileRoutine {
+  routine_id: string | null; version: number | null; title: string; cadence: string; protection: "fixed" | "preferred";
+}
+export interface ProfileAnswers {
+  preferred_name: string; timezone: string; situations: ProfileSituation[]; situation_details: string;
+  goals: ProfileGoal[]; help_choose_priority: boolean; day_pattern: "unknown" | "regular" | "varies";
+  work_windows: Array<{ days: number[]; start: string; end: string }>;
+  routines: ProfileRoutine[]; obstacles: ProfileObstacle[]; support: ProfileSupport[];
+  check_in: "off" | "day_start" | "block_end" | "custom" | "later"; check_in_time: string | null;
+}
+export interface UserProfile {
+  revision: number; state: "not_started" | "draft" | "completed" | "skipped";
+  confirmed: ProfileAnswers | null; draft: ProfileAnswers | null; summary: string;
+  available_goals: Array<{ goal_id: string; version: number; title: string; target_date: string | null; status: string }>;
+  available_routines: Array<{ routine_id: string; version: number; title: string; cadence: string; status: string }>;
+}
 
 export interface CalendarEventItem {
   id: string;
@@ -48,6 +72,9 @@ export interface ReminderItem {
   local_time: string;
   recurrence: "once" | "daily";
   state: string;
+  notification_status: string;
+  notification_reason: string | null;
+  duplicate_of?: string | null;
 }
 
 export interface GoalItem {
@@ -102,9 +129,12 @@ export interface ActivityReceipt {
 
 export interface SkillItem {
   id: string;
+  name?: string;
+  description?: string;
   version: string;
   enabled_for_agents: string[];
   helpers_enabled: boolean;
+  permissions_granted?: number;
   workflows: string[];
 }
 
@@ -207,12 +237,30 @@ export interface MemoryListResponse {
   pending: MemorySuggestion[];
 }
 
+export interface ProgressStep {
+  step: string;
+  label: string;
+  skill_name?: string;
+}
+
+export interface SuggestedReminder {
+  title: string;
+  scheduled_for: string;
+  recurrence?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "error";
   text: string;
   mode?: "preview" | "execute";
   status?: string;
+  used_skill?: string | null;
+  steps?: ProgressStep[];
+  saved_tasks?: string[];
+  saved_reminders?: string[];
+  suggested_tasks?: string[];
+  suggested_reminders?: SuggestedReminder[];
   approval_id?: string | null;
   revision?: number | null;
   timestamp: string;
@@ -223,10 +271,13 @@ export interface RequestSubmitResponse {
   approval_id: string | null;
   revision: number | null;
   replayed: boolean;
+  used_skill?: string | null;
+  suggested_tasks?: string[];
+  suggested_reminders?: SuggestedReminder[];
   result: {
     status: string;
     reply: string;
-    receipts: Array<{ state: string; message: string }>;
-    proposals: Array<{ tool_name: string; canonical_args_json: string }>;
+    receipts: Array<{ operation_id: string; state: string; reason: string; message: string }>;
+    proposals: Array<{ operation_id: string; tool_name: string; canonical_args_json: string }>;
   };
 }

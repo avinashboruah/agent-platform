@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, Brain, LogOut, PanelLeftOpen } from "lucide-react";
-import { ApiError, api } from "./api";
+import { ApiError, api, browserTimezone, createRequestKey } from "./api";
 import { ActivityView } from "./components/ActivityView";
 import { ApprovalsView } from "./components/ApprovalsView";
 import { CalendarView } from "./components/CalendarView";
@@ -10,11 +10,13 @@ import { MemoryView } from "./components/MemoryView";
 import { MobileNav } from "./components/MobileNav";
 import { PersonalityView } from "./components/PersonalityView";
 import { PlansView } from "./components/PlansView";
+import { ProfileView } from "./components/ProfileView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { SkillsView } from "./components/SkillsView";
 import { TasksView } from "./components/TasksView";
 import { ToolsView } from "./components/ToolsView";
+import { isReminderAlert } from "./utils/reminders";
 import type {
   ActivityReceipt,
   ChatMessage,
@@ -23,9 +25,12 @@ import type {
   ModelsOverview,
   PendingApproval,
   PresetsResponse,
+  ProgressStep,
+  ReminderItem,
   SkillItem,
   TaskItem,
   ViewId,
+  UserProfile,
 } from "./types";
 
 const VIEW_TITLES: Record<ViewId, string> = {
@@ -33,13 +38,14 @@ const VIEW_TITLES: Record<ViewId, string> = {
   tasks: "Life Agent",
   calendar: "Life Agent",
   plans: "Life Agent",
-  approvals: "Needs You",
+  approvals: "Notifications",
   memory: "Shared Memory",
   skills: "Skills",
   tools: "Tools",
   personality: "Personality",
   activity: "Activity",
   settings: "Settings",
+  profile: "Your profile",
 };
 
 const AGENT_TABS: Array<{ id: ViewId; label: string }> = [
@@ -48,6 +54,12 @@ const AGENT_TABS: Array<{ id: ViewId; label: string }> = [
   { id: "calendar", label: "Calendar" },
   { id: "plans", label: "Reminders & Goals" },
 ];
+
+function formatReminderTime(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
 
 function timeNow(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -70,37 +82,66 @@ export function App() {
   const [models, setModels] = useState<ModelsOverview | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [activity, setActivity] = useState<ActivityReceipt[]>([]);
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [connectors, setConnectors] = useState<McpConnector[]>([]);
   const [presets, setPresets] = useState<PresetsResponse | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
+  const sendBusy = useRef(false);
+  const pendingSend = useRef<{ signature: string; key: string } | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const profileOffered = useRef(false);
+  const authGeneration = useRef(0);
+  const [liveSteps, setLiveSteps] = useState<ProgressStep[]>([]);
 
   const refreshAll = useCallback(async () => {
+    const generation = authGeneration.current;
     try {
-      const [metaData, modelsData, tasksData, appData, actData, skData, conData, prData] =
-        await Promise.all([
-          api.getMeta(),
-          api.getModels(),
-          api.getTasks(),
-          api.getApprovals(),
-          api.getActivity(),
-          api.getSkills(),
-          api.getConnectors(),
-          api.getPresets(),
-        ]);
+      const [
+        metaData,
+        modelsData,
+        tasksData,
+        appData,
+        remData,
+        actData,
+        skData,
+        conData,
+        prData,
+        profileData,
+      ] = await Promise.all([
+        api.getMeta(),
+        api.getModels(),
+        api.getTasks(),
+        api.getApprovals(),
+        api.getReminders(),
+        api.getActivity(),
+        api.getSkills(),
+        api.getConnectors(),
+        api.getPresets(),
+        api.getProfile().catch(() => null),
+      ]);
+      if (generation !== authGeneration.current) return;
       setMeta(metaData);
       setModels(modelsData);
       setTasks(tasksData.tasks);
       setApprovals(appData.pending);
+      setReminders(remData.reminders);
       setActivity(actData.activity);
       setSkills(skData.skills);
       setConnectors(conData.connectors);
       setPresets(prData);
+      setProfile(profileData);
+      if (profileData?.state === "not_started" && !profileOffered.current && !initialCalendarConnection) {
+        profileOffered.current = true;
+        setActiveView("profile");
+      }
       setAuthState("signed_in");
     } catch (err) {
+      if (generation !== authGeneration.current) return;
       if (err instanceof ApiError && err.status === 401) {
+        setProfile(null);
         setAuthState("signed_out");
       }
     }
@@ -123,6 +164,8 @@ export function App() {
   }, [initialCalendarConnection]);
 
   async function handleLogin(token: string) {
+    authGeneration.current++;
+    profileOffered.current = false;
     setLoginError(null);
     try {
       await api.login(token);
@@ -133,11 +176,15 @@ export function App() {
   }
 
   async function handleLogout() {
+    authGeneration.current++;
+    profileOffered.current = false;
+    setProfile(null);
     await api.logout().catch(() => {});
     setAuthState("signed_out");
     setMessages([]);
     setTasks([]);
     setApprovals([]);
+    setReminders([]);
     setActivity([]);
     setSkills([]);
     setConnectors([]);
@@ -147,6 +194,12 @@ export function App() {
   }
 
   async function handleSend(text: string, mode: "preview" | "execute") {
+    if (sendBusy.current) return;
+    sendBusy.current = true;
+    const signature = JSON.stringify([text, mode]);
+    if (pendingSend.current?.signature !== signature) {
+      pendingSend.current = { signature, key: createRequestKey() };
+    }
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
@@ -156,8 +209,49 @@ export function App() {
     };
     setMessages((prev) => [...prev, userMsg]);
     setSending(true);
+    setLiveSteps([]);
+    const collectedSteps: ProgressStep[] = [];
     try {
-      const res = await api.submitRequest(text, mode);
+      const res = await api.submitRequestStream(text, mode, (step) => {
+        collectedSteps.push(step);
+        setLiveSteps([...collectedSteps]);
+      }, pendingSend.current.key, profile?.confirmed?.timezone ?? browserTimezone());
+      pendingSend.current = null;
+      const verifiedOps = new Set(
+        res.result.receipts.filter((r) => r.state === "verified").map((r) => r.operation_id),
+      );
+      const savedTasks = (res.result.proposals ?? [])
+        .filter((p) => verifiedOps.has(p.operation_id) && p.tool_name === "tasks.create")
+        .map((p) => {
+          try {
+            const args = JSON.parse(p.canonical_args_json) as { title?: unknown };
+            return typeof args.title === "string" ? args.title : "";
+          } catch {
+            return "";
+          }
+        })
+        .filter(Boolean);
+      const createdReminderOps = new Set(
+        res.result.receipts.filter((r) => r.state === "verified" && r.reason === "reminder_created")
+          .map((r) => r.operation_id),
+      );
+      const savedReminders = (res.result.proposals ?? [])
+        .filter((p) => createdReminderOps.has(p.operation_id) && p.tool_name === "reminders.create")
+        .map((p) => {
+          try {
+            const args = JSON.parse(p.canonical_args_json) as {
+              title?: unknown;
+              scheduled_for?: unknown;
+            };
+            if (typeof args.title !== "string" || !args.title) return "";
+            return typeof args.scheduled_for === "string" && args.scheduled_for
+              ? `${args.title} · ${formatReminderTime(args.scheduled_for)}`
+              : args.title;
+          } catch {
+            return "";
+          }
+        })
+        .filter(Boolean);
       setMessages((prev) => [
         ...prev,
         {
@@ -166,6 +260,12 @@ export function App() {
           text: res.result.reply,
           mode,
           status: res.result.status,
+          used_skill: res.used_skill ?? null,
+          steps: collectedSteps,
+          saved_tasks: savedTasks,
+          saved_reminders: savedReminders,
+          suggested_tasks: res.suggested_tasks ?? [],
+          suggested_reminders: res.suggested_reminders ?? [],
           approval_id: res.approval_id,
           revision: res.revision,
           timestamp: timeNow(),
@@ -182,7 +282,9 @@ export function App() {
         },
       ]);
     } finally {
+      sendBusy.current = false;
       setSending(false);
+      setLiveSteps([]);
       await refreshAll();
     }
   }
@@ -229,6 +331,16 @@ export function App() {
     await refreshAll();
   }
 
+  async function handleEnableSkill(skillId: string) {
+    await api.enableSkill(skillId);
+    await refreshAll();
+  }
+
+  async function handleDisableSkill(skillId: string) {
+    await api.disableSkill(skillId);
+    await refreshAll();
+  }
+
   async function handleDisconnectGoogleAccount() {
     await api.disconnectGoogleAccount();
     await refreshAll();
@@ -257,6 +369,8 @@ export function App() {
     activeView === "tasks" ||
     activeView === "calendar" ||
     activeView === "plans";
+  const reminderAlerts = reminders.filter(isReminderAlert);
+  const notificationCount = approvals.length + reminderAlerts.length;
 
   return (
     <div className="h-dvh flex bg-[#0e1e37] text-[#f3f6fa] overflow-hidden">
@@ -308,14 +422,14 @@ export function App() {
               type="button"
               onClick={() => setActiveView("approvals")}
               aria-label={
-                approvals.length > 0
-                  ? `Needs You: ${approvals.length} pending`
-                  : "Needs You: no pending approvals"
+                notificationCount > 0
+                  ? `Notifications: ${notificationCount} needing attention`
+                  : "Notifications: all caught up"
               }
               title={
-                approvals.length > 0
-                  ? `${approvals.length} pending approval(s)`
-                  : "No pending approvals"
+                notificationCount > 0
+                  ? `${notificationCount} notification(s) needing attention`
+                  : "No pending notifications"
               }
               className={`relative inline-flex items-center justify-center h-9 w-9 md:h-8 md:w-8 rounded-lg border transition ${
                 activeView === "approvals"
@@ -324,9 +438,9 @@ export function App() {
               }`}
             >
               <Bell className="h-4 w-4" />
-              {approvals.length > 0 && (
+              {notificationCount > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#fdd48e] text-[#0e1e37] text-[10px] font-bold flex items-center justify-center leading-none">
-                  {approvals.length}
+                  {notificationCount}
                 </span>
               )}
             </button>
@@ -372,10 +486,12 @@ export function App() {
               meta={meta}
               models={models}
               sending={sending}
+              liveSteps={liveSteps}
               onSend={handleSend}
               onDecide={handleDecide}
               onRefreshModels={refreshAll}
               onOpenSettings={() => setActiveView("settings")}
+              timezone={profile?.confirmed?.timezone ?? browserTimezone()}
             />
           )}
           {activeView === "tasks" && (
@@ -388,12 +504,24 @@ export function App() {
           {activeView === "calendar" && (
             <CalendarView onOpenTools={() => setActiveView("tools")} />
           )}
-          {activeView === "plans" && <PlansView />}
+          {activeView === "plans" && <PlansView onRefresh={refreshAll} />}
+          {activeView === "profile" && <ProfileView onSaved={(data) => setProfile(data)} onFinish={() => setActiveView("chat")} />}
           {activeView === "approvals" && (
-            <ApprovalsView approvals={approvals} onDecide={handleDecide} />
+            <ApprovalsView
+              approvals={approvals}
+              reminderAlerts={reminderAlerts}
+              onDecide={handleDecide}
+              onOpenPlans={() => setActiveView("plans")}
+            />
           )}
           {activeView === "memory" && <MemoryView meta={meta} />}
-          {activeView === "skills" && <SkillsView skills={skills} />}
+          {activeView === "skills" && (
+            <SkillsView
+              skills={skills}
+              onEnable={handleEnableSkill}
+              onDisable={handleDisableSkill}
+            />
+          )}
           {activeView === "tools" && (
             <ToolsView
               connectors={connectors}

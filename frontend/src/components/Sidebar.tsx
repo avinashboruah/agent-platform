@@ -7,6 +7,7 @@ import {
   Settings,
   Smile,
   Sparkles,
+  UserRound,
 } from "lucide-react";
 import type { ViewId } from "../types";
 
@@ -66,6 +67,10 @@ export function Sidebar({ activeView, onSelect, onCollapse }: SidebarProps) {
 
         <div className="space-y-1">
           <div className="px-3 pb-1 text-xs font-medium text-[#6f89ab]">Platform</div>
+          <button type="button" onClick={() => onSelect("profile")} className={itemClass(activeView === "profile")}>
+            <UserRound className={`h-4 w-4 shrink-0 ${activeView === "profile" ? "text-[#fdd48e]" : ""}`} />
+            <span>Your profile</span>
+          </button>
           <button type="button" onClick={() => onSelect("skills")} className={itemClass(activeView === "skills")}>
             <Puzzle className={`h-4 w-4 shrink-0 ${activeView === "skills" ? "text-[#fdd48e]" : ""}`} />
             <span className="flex-1 text-left">Skills</span>
