@@ -1,18 +1,74 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, Mic, Phone, PhoneOff, Send, ShieldAlert, Square, Volume2, X } from "lucide-react";
+import { Bell, Check, ChevronDown, ChevronRight, Mic, Phone, PhoneOff, Plus, Send, ShieldAlert, Sparkles, Square, Volume2, X } from "lucide-react";
 import { Room, RoomEvent, Track } from "livekit-client";
-import { api } from "../api";
+import { api, createRequestKey } from "../api";
 import { useVoiceMessage } from "../hooks/useVoiceMessage";
 import { useSpeechPlayback } from "../hooks/useSpeechPlayback";
 import { ModelPicker } from "./ModelPicker";
-import type { ChatMessage, HostMeta, ModelsOverview, PendingApproval } from "../types";
+import type { ChatMessage, HostMeta, ModelsOverview, PendingApproval, ProgressStep, SuggestedReminder } from "../types";
+
+function renderInlineBold(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) =>
+    part.startsWith("**") && part.endsWith("**") ? (
+      <strong key={i} className="font-semibold text-[#f3f6fa]">
+        {part.slice(2, -2)}
+      </strong>
+    ) : (
+      <span key={i}>{part}</span>
+    ),
+  );
+}
+
+function FormattedReply({ text }: { text: string }) {
+  const lines = text.split("\n");
+  const blocks: Array<{ kind: "list"; items: string[] } | { kind: "text"; content: string }> = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+      const item = trimmed.slice(2);
+      const last = blocks[blocks.length - 1];
+      if (last && last.kind === "list") {
+        last.items.push(item);
+      } else {
+        blocks.push({ kind: "list", items: [item] });
+      }
+    } else {
+      blocks.push({ kind: "text", content: trimmed });
+    }
+  }
+  return (
+    <div className="space-y-1.5">
+      {blocks.map((block, idx) =>
+        block.kind === "list" ? (
+          <ul key={idx} className="list-disc pl-4 space-y-1 text-[#edf2f8]">
+            {block.items.map((item, j) => (
+              <li key={j}>{renderInlineBold(item)}</li>
+            ))}
+          </ul>
+        ) : (
+          <p key={idx}>{renderInlineBold(block.content)}</p>
+        ),
+      )}
+    </div>
+  );
+}
+
+function formatShortTime(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
 
 interface ChatViewProps {
+  timezone: string;
   messages: ChatMessage[];
   pendingApprovals: PendingApproval[];
   meta: HostMeta | null;
   models: ModelsOverview | null;
   sending: boolean;
+  liveSteps: ProgressStep[];
   onSend: (text: string, mode: "preview" | "execute") => Promise<void>;
   onDecide: (approvalId: string, revision: number, decision: "approve" | "decline") => Promise<void>;
   onRefreshModels: () => Promise<void>;
@@ -25,13 +81,47 @@ export function ChatView({
   meta,
   models,
   sending,
+  liveSteps,
   onSend,
   onDecide,
   onRefreshModels,
   onOpenSettings,
+  timezone,
 }: ChatViewProps) {
   const [text, setText] = useState("");
-  const [mode, setMode] = useState<"preview" | "execute">("preview");
+  const [mode, setMode] = useState<"preview" | "execute">("execute");
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [savedSuggestions, setSavedSuggestions] = useState<Record<string, boolean>>({});
+  const [savedReminderSuggestions, setSavedReminderSuggestions] = useState<Record<string, boolean>>({});
+  const [suggestionError, setSuggestionError] = useState<string | null>(null);
+  const [reminderPending, setReminderPending] = useState<Record<string, boolean>>({});
+  const [reminderLabels, setReminderLabels] = useState<Record<string, string>>({});
+  const [reminderNotice, setReminderNotice] = useState<string | null>(null);
+  const reminderRequests = useRef(new Map<string, string>());
+  const reminderBusy = useRef(new Set<string>());
+
+  async function saveSuggestedReminder(key: string, reminder: SuggestedReminder) {
+    if (reminderBusy.current.has(key)) return;
+    reminderBusy.current.add(key);
+    setReminderPending((prev) => ({ ...prev, [key]: true }));
+    setSuggestionError(null);
+    setReminderNotice(null);
+    const requestKey = reminderRequests.current.get(key) ?? createRequestKey("reminder");
+    reminderRequests.current.set(key, requestKey);
+    try {
+      const result = await api.createReminder(reminder.title, reminder.scheduled_for,
+        reminder.recurrence === "daily" ? "daily" : "once", requestKey, timezone);
+      setSavedReminderSuggestions((prev) => ({ ...prev, [key]: true }));
+      setReminderLabels((prev) => ({ ...prev, [key]: result.duplicate || result.replayed ? "Already exists" : "Set" }));
+      setReminderNotice(result.message);
+      await onRefreshModels();
+    } catch (err) {
+      setSuggestionError(err instanceof Error ? err.message : "Could not set reminder.");
+    } finally {
+      reminderBusy.current.delete(key);
+      setReminderPending((prev) => ({ ...prev, [key]: false }));
+    }
+  }
   const [voiceState, setVoiceState] = useState<
     "idle" | "consent" | "connecting" | "waiting_agent" | "live"
   >("idle");
@@ -161,7 +251,119 @@ export function ChatView({
                     : "bg-[#132642] border-[#213a5e] text-[#edf2f8]"
               }`}
             >
-              <div>{msg.text}</div>
+              {msg.role === "assistant" ? <FormattedReply text={msg.text} /> : <div>{msg.text}</div>}
+              {msg.role === "assistant" && msg.saved_tasks && msg.saved_tasks.length > 0 && (
+                <div className="mt-2.5 flex items-start gap-1.5 rounded-lg border border-[#2f7077]/60 bg-[#0a1629]/70 px-2.5 py-1.5 text-[11px] text-[#d6f0f2]">
+                  <Check className="h-3.5 w-3.5 text-[#fdd48e] shrink-0 mt-0.5" />
+                  <span>
+                    Saved {msg.saved_tasks.length === 1 ? "task" : `${msg.saved_tasks.length} tasks`}:{" "}
+                    <span className="text-[#f3f6fa] font-medium">
+                      {msg.saved_tasks.join(", ")}
+                    </span>
+                  </span>
+                </div>
+              )}
+              {msg.role === "assistant" && msg.saved_reminders && msg.saved_reminders.length > 0 && (
+                <div className="mt-2.5 flex items-start gap-1.5 rounded-lg border border-[#2f7077]/60 bg-[#0a1629]/70 px-2.5 py-1.5 text-[11px] text-[#d6f0f2]">
+                  <Bell className="h-3.5 w-3.5 text-[#fdd48e] shrink-0 mt-0.5" />
+                  <span>
+                    Reminder{msg.saved_reminders.length === 1 ? " set" : `s set (${msg.saved_reminders.length})`}:{" "}
+                    <span className="text-[#f3f6fa] font-medium">
+                      {msg.saved_reminders.join(", ")}
+                    </span>
+                  </span>
+                </div>
+              )}
+              {msg.role === "assistant" &&
+                ((msg.suggested_tasks && msg.suggested_tasks.length > 0) ||
+                  (msg.suggested_reminders && msg.suggested_reminders.length > 0)) && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {msg.suggested_tasks?.map((title) => {
+                    const key = `${msg.id}:task:${title}`;
+                    const done = savedSuggestions[key];
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        disabled={done || sending}
+                        onClick={() => {
+                          setSavedSuggestions((prev) => ({ ...prev, [key]: true }));
+                          void onSend(`Add task: ${title}`, "execute");
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          done
+                            ? "border-[#2f7077]/60 bg-[#2f7077]/20 text-[#9ad9df]"
+                            : "border-[#213a5e] bg-[#0a1629]/80 hover:border-[#fdd48e]/60 text-[#d6e2f0] hover:text-[#fdd48e]"
+                        }`}
+                      >
+                        {done ? <Check className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+                        {done ? `Added: ${title}` : `Save: ${title}`}
+                      </button>
+                    );
+                  })}
+                  {msg.suggested_reminders?.map((rem) => {
+                    const key = `${msg.id}:rem:${rem.title}:${rem.scheduled_for}:${rem.recurrence ?? "once"}`;
+                    const done = savedReminderSuggestions[key];
+                    const shortTime = formatShortTime(rem.scheduled_for);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        disabled={done || sending || reminderPending[key]}
+                        onClick={() => void saveSuggestedReminder(key, rem)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          done
+                            ? "border-[#2f7077]/60 bg-[#2f7077]/20 text-[#9ad9df]"
+                            : "border-[#213a5e] bg-[#0a1629]/80 hover:border-[#fdd48e]/60 text-[#d6e2f0] hover:text-[#fdd48e]"
+                        }`}
+                      >
+                        {done ? <Check className="h-3 w-3" /> : <Bell className="h-3 w-3" />}
+                        {reminderPending[key] ? "Setting…" : done
+                          ? `${reminderLabels[key] ?? "Set"}: ${rem.title} (${shortTime})`
+                          : `Remind: ${rem.title} (${shortTime})`}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {msg.role === "assistant" && (msg.used_skill || (msg.steps && msg.steps.length > 0)) && (
+                <div className="mt-2 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {msg.used_skill && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-[#2f7077]/70 bg-[#2f7077]/25 px-2 py-0.5 text-[11px] font-medium text-[#fdd48e]">
+                        <Sparkles className="h-3 w-3 shrink-0" />
+                        {msg.used_skill}
+                      </span>
+                    )}
+                    {msg.steps && msg.steps.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSteps((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] text-[#8fa7c7] hover:text-[#d6e2f0] transition"
+                      >
+                        {expandedSteps[msg.id] ? (
+                          <ChevronDown className="h-3 w-3" />
+                        ) : (
+                          <ChevronRight className="h-3 w-3" />
+                        )}
+                        Steps ({msg.steps.length})
+                      </button>
+                    )}
+                  </div>
+                  {expandedSteps[msg.id] && msg.steps && (
+                    <ul className="rounded-lg border border-[#213a5e] bg-[#0a1629]/70 px-3 py-2 space-y-1 text-[11px] text-[#9cb2ce]">
+                      {msg.steps.map((s, idx) => (
+                        <li key={idx} className="flex items-center gap-2">
+                          <Check className="h-3 w-3 text-[#2f7077] shrink-0" />
+                          <span>{s.label}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
               {msg.role === "assistant" && (
                 <button type="button" onClick={() => void playback.play(msg.id, msg.text)}
                   disabled={!meta?.speech_configured || msg.text.length > 2000 || voiceMessage.state !== "idle" || voiceState !== "idle"}
@@ -180,6 +382,19 @@ export function ChatView({
             </div>
           </div>
         ))}
+
+        {sending && (
+          <div className="flex justify-start">
+            <div className="rounded-2xl px-4 py-2.5 text-xs border border-[#213a5e] bg-[#132642]/80 text-[#cfe0f2] flex items-center gap-2.5">
+              <span className="h-2 w-2 rounded-full bg-[#fdd48e] animate-pulse shrink-0" />
+              <span>
+                {liveSteps.length > 0
+                  ? `${liveSteps[liveSteps.length - 1].label}...`
+                  : "Starting..."}
+              </span>
+            </div>
+          </div>
+        )}
 
         {pendingApprovals.length > 0 && (
           <div className="space-y-2.5 pt-2">
@@ -229,14 +444,61 @@ export function ChatView({
         )}
       </div>
 
-      {(voiceMessage.error || playback.error) && (
-        <p role="alert" className="px-4 py-2 text-xs text-red-200">{voiceMessage.error || playback.error}</p>
+      {reminderNotice && <p role="status" className="px-4 py-2 text-xs text-[#9ad9df]">{reminderNotice}</p>}
+      {(voiceMessage.error || playback.error || suggestionError) && (
+        <p role="alert" className="px-4 py-2 text-xs text-red-200">{voiceMessage.error || playback.error || suggestionError}</p>
       )}
       {voiceMessage.state !== "idle" && (
-        <div role="status" className="px-4 py-2 flex gap-3 items-center text-xs text-[#fdd48e]">
-          <span>{voiceMessage.state === "recording" ? "Recording — up to 60 seconds" : voiceMessage.state === "starting" ? "Opening microphone…" : "Transcribing…"}</span>
-          {voiceMessage.state === "recording" && <button type="button" onClick={() => voiceMessage.stop(false)}>Stop &amp; review</button>}
-          <button type="button" onClick={voiceMessage.cancel}>Cancel</button>
+        <div
+          role="status"
+          className="mx-4 md:mx-6 mb-2 rounded-xl border border-[#2f7077]/65 bg-[#132642] px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            {voiceMessage.state === "recording" ? (
+              <div className="flex items-end gap-0.5 h-4 shrink-0" aria-hidden="true">
+                {[0.55, 0.9, 1, 0.8, 0.5].map((weight, idx) => (
+                  <span
+                    key={idx}
+                    className="w-1 rounded-full bg-[#fdd48e] transition-[height] duration-75"
+                    style={{ height: `${Math.max(4, Math.round(voiceMessage.level * weight * 16))}px` }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <span className="h-2 w-2 rounded-full bg-[#fdd48e] animate-pulse shrink-0" />
+            )}
+            <span className="text-[#f3f6fa] font-medium">
+              {voiceMessage.state === "recording"
+                ? "Listening"
+                : voiceMessage.state === "starting"
+                  ? "Opening microphone..."
+                  : "Transcribing locally..."}
+            </span>
+            {voiceMessage.state === "recording" && (
+              <span className="text-[#8fa7c7] tabular-nums">
+                {`${Math.floor(voiceMessage.elapsedSeconds / 60)}:${String(voiceMessage.elapsedSeconds % 60).padStart(2, "0")} / 1:00`}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {voiceMessage.state === "recording" && (
+              <button
+                type="button"
+                onClick={() => voiceMessage.stop(false)}
+                className="rounded-lg bg-[#fdd48e] hover:bg-[#ffe0a8] px-2.5 py-1 font-semibold text-[#0e1e37] transition"
+              >
+                Done &amp; review
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={voiceMessage.cancel}
+              className="rounded-lg border border-[#213a5e] bg-[#0a1629] hover:border-[#2f7077] px-2.5 py-1 text-[#9cb2ce] hover:text-[#f3f6fa] transition"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
       <form
@@ -350,8 +612,8 @@ export function ChatView({
             onChange={(e) => setText(e.target.value)}
             placeholder={
               mode === "preview"
-                ? "Ask Life Agent to draft a task..."
-                : "Describe a task to save..."
+                ? "Ask Life Agent to draft a task or reminder..."
+                : "Describe a task or reminder..."
             }
             className="flex-1 min-w-0 rounded-xl border border-[#213a5e] bg-[#132642] px-4 py-2.5 text-sm text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-2 focus:ring-[#fdd48e]/60"
           />

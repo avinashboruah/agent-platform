@@ -1,0 +1,11 @@
+{
+  "contract_version": "1.0",
+  "planning_schema_version": "0.1",
+  "workflows": {
+    "daily_planning": {
+      "required_capabilities": [],
+      "optional_capabilities": ["calendar.free_busy", "tasks.list"],
+      "fallback": "draft_plan"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "daily-planning",
+  "name": "Daily Planning",
+  "description": "Turn tasks, deadlines, and limited time into a realistic daily plan.",
+  "version": "1.0.1",
+  "entry_point": "SKILL.md",
+  "contract_version": "1.0",
+  "supported_hosts": ["agent-platform"],
+  "has_scripts": false
+}

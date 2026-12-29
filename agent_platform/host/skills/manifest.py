@@ -32,6 +32,8 @@ class SkillManifest(_SkillModel):
     contract_version: Literal["1.0"] = "1.0"
     supported_hosts: tuple[str, ...] = ("agent-platform",)
     has_scripts: bool = False
+    name: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=240)
 
     @field_validator("id")
     @classmethod

@@ -12,7 +12,11 @@ class ModelPlan:
     """Minimal structured output produced by a task model for one turn."""
 
     reply: str
-    proposal: ProposedAction
+    proposal: ProposedAction | None
+    extra_proposals: tuple[ProposedAction, ...] = ()
+    used_skill: str | None = None
+    suggested_tasks: tuple[str, ...] = ()
+    suggested_reminders: tuple[dict[str, str], ...] = ()
 
 
 class ScriptedModel:

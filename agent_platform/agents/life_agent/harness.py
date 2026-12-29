@@ -11,13 +11,19 @@ Safety invariants:
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from agent_platform.agents.life_agent.agent import HostBridge, LifeAgent
+from agent_platform.agents.life_agent.agent import (
+    HostBridge,
+    LifeAgent,
+    ProgressEmitter,
+    ensure_honest_reply,
+)
 from agent_platform.shared.contracts import (
     ActionReceipt,
     AgentResult,
@@ -45,7 +51,11 @@ class LifeAgentState(_LifeAgentInput, total=False):
     """Minimal JSON-safe graph state persisted in `checkpoints.db`."""
 
     reply: str
-    proposal_json: str
+    proposal_json: str | None
+    extra_proposals_json: str | None
+    used_skill: str | None
+    suggested_tasks: list[str]
+    suggested_reminders: list[dict[str, str]]
     operation_id: str
     revision: int
     policy: str
@@ -100,15 +110,34 @@ def build_life_agent_graph(
     agent: LifeAgent,
     bridge: HostBridge,
     checkpointer: BaseCheckpointSaver[Any],
+    on_event: ProgressEmitter | None = None,
 ) -> Any:
     """Compile the Phase 1D LangGraph workflow with an injected host and checkpointer."""
 
+    def _emit(step: str, label: str) -> None:
+        if on_event is not None:
+            on_event({"step": step, "label": label})
+
     def interpret_node(state: LifeAgentState) -> dict[str, Any]:
         plan = agent.plan_request(_state_to_request(state))
+        extras_json = (
+            json.dumps([p.model_dump(mode="json") for p in plan.extra_proposals])
+            if plan.extra_proposals
+            else None
+        )
         return {
             "reply": plan.reply,
-            "proposal_json": plan.proposal.model_dump_json(),
+            "proposal_json": plan.proposal.model_dump_json() if plan.proposal is not None else None,
+            "extra_proposals_json": extras_json,
+            "used_skill": plan.used_skill,
+            "suggested_tasks": list(plan.suggested_tasks),
+            "suggested_reminders": list(plan.suggested_reminders),
         }
+
+    def route_after_interpret(state: LifeAgentState) -> Literal["register", "respond"]:
+        if not state.get("proposal_json"):
+            return "respond"
+        return "register"
 
     def register_node(state: LifeAgentState) -> dict[str, Any]:
         proposal = ProposedAction.model_validate_json(_require_str(state, "proposal_json"))
@@ -180,6 +209,15 @@ def build_life_agent_graph(
 
     def execute_node(state: LifeAgentState) -> dict[str, Any]:
         # Always check for an existing verified receipt before executing.
+        raw_prop = state.get("proposal_json")
+        label = "Saving task"
+        if raw_prop:
+            try:
+                if json.loads(raw_prop).get("tool_name") == "reminders.create":
+                    label = "Setting reminder"
+            except ValueError, TypeError:
+                pass
+        _emit("saving", label)
         operation_id = _require_str(state, "operation_id")
         existing = bridge.get_receipt(
             tenant_id=state["tenant_id"],
@@ -200,6 +238,15 @@ def build_life_agent_graph(
     def respond_node(state: LifeAgentState) -> dict[str, Any]:
         raw_receipt = state.get("receipt_json")
         if raw_receipt is None:
+            if not state.get("proposal_json"):
+                safe_reply = ensure_honest_reply(
+                    state.get("reply") or "", has_verified_receipt=False
+                )
+                return {
+                    "status": "completed",
+                    "reply": safe_reply,
+                    "unresolved": [],
+                }
             if state["mode"] == "preview":
                 base_reply = state.get("reply")
                 preview_reply = (
@@ -220,9 +267,12 @@ def build_life_agent_graph(
 
         receipt = ActionReceipt.model_validate_json(raw_receipt)
         if receipt.state == "verified":
+            base_reply = (state.get("reply") or "").strip()
             return {
                 "status": "completed",
-                "reply": receipt.message,
+                "reply": receipt.message
+                if receipt.reason == "reminder_already_exists"
+                else base_reply or receipt.message,
                 "unresolved": [],
             }
         if receipt.state == "needs_approval":
@@ -245,7 +295,7 @@ def build_life_agent_graph(
     graph.add_node("respond", respond_node)
 
     graph.add_edge(START, "interpret")
-    graph.add_edge("interpret", "register")
+    graph.add_conditional_edges("interpret", route_after_interpret)
     graph.add_conditional_edges("register", route_after_register)
     graph.add_edge("review_gate", "execute")
     graph.add_edge("execute", "respond")
@@ -256,7 +306,8 @@ def build_life_agent_graph(
 
 def state_to_result(state: LifeAgentState) -> AgentResult:
     """Convert final or interrupted LangGraph state into a versioned AgentResult."""
-    proposal = ProposedAction.model_validate_json(_require_str(state, "proposal_json"))
+    raw_proposal = state.get("proposal_json")
+    proposals = (ProposedAction.model_validate_json(raw_proposal),) if raw_proposal else ()
     raw_receipt = state.get("receipt_json")
     receipts = (ActionReceipt.model_validate_json(raw_receipt),) if raw_receipt else ()
     raw_status = state.get("status")
@@ -268,7 +319,7 @@ def state_to_result(state: LifeAgentState) -> AgentResult:
     return AgentResult(
         request_id=state["request_id"],
         status=status,
-        proposals=(proposal,),
+        proposals=proposals,
         receipts=receipts,
         unresolved=tuple(state.get("unresolved") or ()),
         reply=state.get("reply") or "",

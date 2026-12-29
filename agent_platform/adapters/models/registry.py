@@ -290,6 +290,40 @@ def build_task_model(
     )
 
 
+_GEMINI_EXCLUDED_TOKENS = (
+    "tts",
+    "image",
+    "imagen",
+    "audio",
+    "embedding",
+    "robotics",
+    "computer-use",
+    "deep-research",
+    "native-audio",
+    "live",
+    "veo",
+    "lyria",
+    "exp",
+    "thinking-exp",
+    "customtools",
+    "transcribe",
+)
+
+
+def _is_supported_gemini_chat_model(model_id: str) -> bool:
+    """Keep clean Gemini text/chat models and filter noisy specialized/snapshot IDs."""
+    lower = model_id.lower()
+    if not lower.startswith("gemini-"):
+        return False
+    if any(token in lower for token in _GEMINI_EXCLUDED_TOKENS):
+        return False
+    # Skip numbered historical/tuning snapshots like -001, -002, or dated -MM-YYYY suffixes.
+    parts = lower.split("-")
+    if parts[-1].isdigit() and len(parts[-1]) >= 3:
+        return False
+    return not (len(parts) >= 2 and parts[-1].isdigit() and parts[-2].isdigit())
+
+
 def _fetch_json(url: str, *, headers: dict[str, str] | None = None, timeout: float = 5.0) -> Any:
     req = UrlRequest(url, headers=headers or {}, method="GET")
     with urlopen(req, timeout=timeout) as resp:  # noqa: S310 — validated HTTPS/loopback URL
@@ -365,11 +399,14 @@ def fetch_provider_models(
             )
             names = sorted(
                 {
-                    str(item["name"]).removeprefix("models/").strip()
+                    model_id
                     for item in data.get("models", [])
                     if isinstance(item, dict)
                     and "generateContent" in (item.get("supportedGenerationMethods") or [])
                     and item.get("name")
+                    and _is_supported_gemini_chat_model(
+                        model_id := str(item["name"]).removeprefix("models/").strip()
+                    )
                 }
             )
             if names:

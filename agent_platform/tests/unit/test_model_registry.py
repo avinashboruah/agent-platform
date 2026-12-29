@@ -70,7 +70,7 @@ def test_shared_langchain_wrapper_enforces_privacy_and_redacts_secrets() -> None
         def invoke(self, _messages: Any) -> Any:
             if self._fail_with:
                 raise RuntimeError(self._fail_with)
-            return TaskDraft(title="Call dentist", reply="Ready to save that task.")
+            return TaskDraft(tasks=["Call dentist"], reply="Ready to save that task.")
 
     cloud = LangChainTaskModel(
         provider_label="OpenAI",
@@ -83,6 +83,7 @@ def test_shared_langchain_wrapper_enforces_privacy_and_redacts_secrets() -> None
         cloud.plan(_request(privacy="local_only"), memory_notes=())
     plan = cloud.plan(_request(privacy="cloud_allowed"), memory_notes=())
     assert plan.reply == "Ready to save that task."
+    assert plan.proposal is not None
     assert "Call dentist" in plan.proposal.canonical_args_json
 
     local = LangChainTaskModel(
@@ -186,3 +187,30 @@ def test_store_and_api_keep_secrets_out_of_disk_and_responses(
     overview = json.loads(client.get("/api/models", headers=headers).text)
     assert overview["active"]["provider_id"] == "default"
     assert set(PROVIDER_SPECS) == {"google", "openai", "anthropic", "ollama", "openai_compatible"}
+
+
+def test_gemini_live_model_filter_keeps_chat_models_only() -> None:
+    from agent_platform.adapters.models.registry import _is_supported_gemini_chat_model
+
+    kept = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+    ]
+    dropped = [
+        "gemma-3-27b-it",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-flash-image-preview",
+        "gemini-2.5-flash-native-audio-dialog",
+        "gemini-embedding-001",
+        "gemini-2.0-flash-exp",
+        "gemini-2.5-pro-001",
+        "gemini-1.5-flash-002",
+        "gemini-robotics-er-1.5",
+        "imagen-3.0-generate-002",
+    ]
+    for model_id in kept:
+        assert _is_supported_gemini_chat_model(model_id), f"Expected to keep {model_id}"
+    for model_id in dropped:
+        assert not _is_supported_gemini_chat_model(model_id), f"Expected to drop {model_id}"

@@ -4,8 +4,13 @@ import { api } from "../api";
 export function useVoiceMessage(onTranscript: (text: string, submit: boolean) => Promise<void>) {
   const [state, setState] = useState<"idle" | "starting" | "recording" | "transcribing">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [level, setLevel] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const recorder = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
+  const audioCtx = useRef<AudioContext | null>(null);
+  const rafId = useRef<number | null>(null);
+  const elapsedTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const controller = useRef<AbortController | null>(null);
   const generation = useRef(0);
@@ -18,8 +23,48 @@ export function useVoiceMessage(onTranscript: (text: string, submit: boolean) =>
   function releaseMicrophone() {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
+    if (elapsedTimer.current) clearInterval(elapsedTimer.current);
+    elapsedTimer.current = null;
+    if (rafId.current !== null) cancelAnimationFrame(rafId.current);
+    rafId.current = null;
+    if (audioCtx.current) {
+      void audioCtx.current.close().catch(() => {});
+      audioCtx.current = null;
+    }
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
+    if (mounted.current) {
+      setLevel(0);
+      setElapsedSeconds(0);
+    }
+  }
+
+  function startLevelMeter(media: MediaStream) {
+    if (typeof AudioContext === "undefined") return;
+    try {
+      const ctx = new AudioContext();
+      const source = ctx.createMediaStreamSource(media);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      audioCtx.current = ctx;
+      const samples = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (!mounted.current || audioCtx.current !== ctx) return;
+        analyser.getByteTimeDomainData(samples);
+        let sumSq = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const norm = (samples[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / samples.length);
+        setLevel(Math.min(1, rms * 4.5));
+        rafId.current = requestAnimationFrame(tick);
+      };
+      rafId.current = requestAnimationFrame(tick);
+    } catch {
+      // Level meter is decorative feedback; recording still works without it.
+    }
   }
 
   function cancel() {
@@ -107,6 +152,13 @@ export function useVoiceMessage(onTranscript: (text: string, submit: boolean) =>
       };
       submitOnStop.current = false;
       current.start(250);
+      setElapsedSeconds(0);
+      startLevelMeter(media);
+      elapsedTimer.current = setInterval(() => {
+        if (mounted.current && attempt === generation.current) {
+          setElapsedSeconds((s) => Math.min(60, s + 1));
+        }
+      }, 1000);
       setState("recording");
       timer.current = setTimeout(() => stop(false), 59000);
     } catch (err) {
@@ -117,5 +169,5 @@ export function useVoiceMessage(onTranscript: (text: string, submit: boolean) =>
     }
   }
 
-  return { state, error, start, stop, cancel };
+  return { state, error, level, elapsedSeconds, start, stop, cancel };
 }

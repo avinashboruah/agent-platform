@@ -267,9 +267,9 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
             headers=headers_a,
         )
         assert bad_upd.status_code == 403
-        assert (
-            client.get("/api/skills", headers=headers_a).json()["skills"][0]["version"] == "1.0.0"
-        )
+        skills_list = client.get("/api/skills", headers=headers_a).json()["skills"]
+        life_skill = next(s for s in skills_list if s["id"] == "life-management")
+        assert life_skill["version"] == "1.0.0"
 
         # Preview creates zero tasks.
         prev = client.post(
@@ -470,6 +470,7 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
         rem = client.post(
             "/api/reminders",
             json={
+                "request_key": "api-reminder-1",
                 "title": "Evening walk",
                 "scheduled_for": "2026-12-26T18:00:00+05:30",
                 "timezone": "Asia/Kolkata",
