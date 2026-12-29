@@ -389,3 +389,46 @@ The implemented surface is read-only and uses Google's limited self mode. Remain
 The Chat microphone records local voice messages; the phone keeps native LiveKit calls. Send stops recording and submits the transcript through the ordinary text workflow. Stop & review transcribes without submitting. Optional Listen playback is explicit per reply, with no automatic synthesis.
 
 The host has authenticated bounded audio APIs, a persistent offline inference subprocess and separate Python 3.12 worker configuration for faster-whisper small / Kokoro-82M. Root Python 3.14 remains unchanged. Offline boundary checks and frontend build are implemented; inference environment installation is blocked by download DNS failures in this session. Worker dependency locking, model preparation, browser acceptance and real latency/quality/RAM benchmarks remain required. See [ADR-005](../decisions/ADR-005-voice-messages-and-playback.md) and [setup instructions](development.md#local-voice-messages-and-optional-playback).
+
+
+## Notification delivery rollout — current implementation
+
+Local `serve` now wires APScheduler wake events to the existing claim/dispatch
+worker and the optional Apprise sender. Both Chat and Plans save the real channel;
+missing setup stays visible rather than using a fake sender. The local owner's
+missing delivery permission is seeded only after configuring a destination, and
+existing denials remain intact. A single-worker lock, lease recovery, stale-send
+handling, daily rollover and delivery status are implemented. See the
+[setup and acceptance guide](development.md#reminder-notifications).
+
+Automated checks use synthetic destinations. A real-device reminder, restart and
+cancellation trial is still required before calling the workflow live-verified.
+
+
+## Reminder creation identity — current implementation
+
+[ADR-007](../decisions/ADR-007-reminder-creation-identity.md) adds operation replay
+and database-enforced reminder identity. The direct API now uses the host executor;
+Chat/Plans retry keys survive uncertain responses, and pending controls reject
+repeat clicks. Migration 0009 backs up existing data, archives exact legacy copies
+without deleting history and refuses to race a running notification worker.
+See [upgrade steps](development.md#apply-upgrade-0009-safely). Live operation needs
+a backend restart so schema, API and worker code are updated together.
+
+## Personal profile rollout — initial slice
+
+[ADR-008](../decisions/ADR-008-personal-context-and-daily-guidance.md) now has an
+implemented optional setup and editable profile. The first slice includes
+owner-scoped storage, drafts and confirmation, links to native goals/routines,
+revision checks, a derived summary and fresh context for host-run Life Agent
+requests. Migration 0010 needs a backend restart. The core `tzdata` dependency
+provides timezone files when the host lacks browser timezone aliases.
+See [setup and trial steps](development.md#personal-setup-and-editable-profile).
+
+Synthetic integration tests and the frontend build verify the implemented
+boundaries. They do not establish the full daily guidance workflow. Next, test
+one ordinary “What should I do now?” scenario using the confirmed profile,
+current tasks and authorized calendar availability. Check a priority correction,
+a changed commitment and missing calendar access. Check-in preferences stay
+inactive until separately wired and verified. Native live-call personalization,
+automatic paragraph extraction and Mem0 synchronization are not included here.

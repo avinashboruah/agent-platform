@@ -113,6 +113,9 @@ Live acceptance: enable the required services in Google Cloud, connect Calendar 
 
 ## Local voice messages and optional playback
 
+Speaches is a reference for improving our own worker, not a runtime dependency.
+See [the research notes](speaches-reuse.md) for candidate improvements.
+
 Chat now has two controls: the **microphone** records a voice message and the **phone** starts a LiveKit call. Voice messages use local STT; Listen on an assistant reply optionally uses local TTS. Playback is off until clicked. These controls are independent of LiveKit configuration.
 
 The local speech worker has its own uv environment because Kokoro 0.9.4 requires Python below 3.14. Keep the main application on Python 3.14. Run commands from the repository root:
@@ -150,3 +153,250 @@ uv run --locked python -m agent_platform.adapters.speech.worker --help
 ```
 
 Real acceptance after setup: transcribe several English recordings, confirm Stop & review never creates a task, verify Send respects Preview/Execute, test silent/corrupt/overlong audio, cancel during transcription, play and stop replies, navigate away during recording, and use Live call separately. Measure cold/warm delay and RAM. Test Chrome/Firefox and Safari recording formats. Check that a missing worker leaves text chat working. The current implementation has no real-model or browser-microphone benchmark yet.
+
+
+## Reminder notifications
+
+The normal `serve` command now starts the reminder delivery worker when a local
+notification destination is configured. Closing Chat or the browser does not
+stop it. The backend process and laptop/server must stay running and awake.
+
+1. Install the optional notification dependencies:
+
+   ```sh
+   uv sync --locked --extra notifications
+   ```
+
+   Include the other extras you normally use in the same command, such as
+   `--extra voice`, `--extra google` or `--extra memory`; uv sync can remove
+   extras omitted from its selection. No new core dependencies are needed.
+
+2. Configure one private destination. Put its Apprise URL in `APPRISE_URL` in
+   the ignored `.env`, or store it under keyring service `agent-platform`,
+   username `apprise:apprise`. Never paste the destination URL into chat, an
+   issue, a screenshot or a public log. An explicit environment URL takes
+   priority over keyring for local serve.
+
+   Configuring this destination opts the local account into automatic delivery
+   of its authorized reminders. Missing, locked or invalid configuration is
+   reported with a safe status. Typed chat and saved reminders still work.
+   A missing `notifications.send` grant is seeded for that local owner only;
+   an existing deny or approval requirement is preserved. Missing local task
+   and reminder creation defaults are also backfilled without overwriting choices.
+
+3. Restart your usual `serve` command. Startup prints only a safe setup status,
+   such as `Notifications: configured`, never the destination. Settings shows
+   whether the running worker serves your account. Only one notification worker
+   may own this data directory. The current lock implementation requires Unix.
+
+4. Create a **new** reminder a few minutes ahead, either through Chat or Plans.
+   Chat creation uses the ordinary host executor; the Plans form checks the
+   current creation permission in its write transaction. A creation needing
+   approval must use Chat. Both entry points store `channel="apprise"`.
+   Old `fake` channel records remain test records and are never silently sent;
+   recreate any real reminder previously saved on that test channel.
+
+5. Watch its status in Plans, which refreshes every 15 seconds. `scheduled`
+   means saved, `accepted` means the provider accepted the send, and `delivered`
+   requires actual delivery evidence. Apprise reports acceptance, not proof that
+   your device displayed it. Failure, permission blocks, uncertain delivery and
+   missing setup have distinct labels. A saved reminder is not a sent notification.
+
+### Recovery and operating limits
+
+APScheduler owns wake-ups in `scheduler.db`. `host.db` remains the authority.
+Persisted jobs contain opaque identifiers, not reminder text or credentials.
+The worker starts paused, discards rebuildable old callbacks, reconciles host
+records, rebuilds timers and resumes. It also discovers newly saved schedules
+within 15 seconds. DB and provider work run outside the async event loop.
+
+The worker only serves the configured local tenant/user/account/agent. It checks
+permissions, cancellation, expiry, quiet hours and schedule revision before
+sending. It recovers expired claims made before a send. A send interrupted after
+starting becomes `unknown`; it is never blindly replayed. This favors avoiding
+duplicates over promising delivery after an ambiguous provider timeout.
+
+Unsent occurrences older than 15 minutes are marked missed instead of firing
+an old alert burst. Missed states are visible in Plans; no external missed-summary
+notification is promised. Recent due reminders can send after restart. Daily
+reminders advance after terminal outcomes, including skipped/missed occurrences,
+and repair a crash between saving an outcome and creating the next occurrence.
+Old skipped days are not replayed as notifications. Shutdown waits for in-flight
+provider work and its state record before releasing scheduler ownership.
+
+This is a single-user local delivery setup. A global `APPRISE_URL` must not become
+a shared destination for unrelated hosted users. Hosted destinations, per-user
+notification settings, browser push and device-delivery acknowledgments require
+separate work. The existing permission table can disable sending immediately;
+no new settings UI for those grants is claimed here.
+
+### Verify the workflow
+
+```sh
+uv run --locked pytest -q agent_platform/tests/integration/test_notification_workflow.py agent_platform/tests/integration/test_scheduler_reminders.py agent_platform/tests/unit/test_apprise_adapter.py
+```
+
+These tests use synthetic data and fake destinations. They cover actual APScheduler
+wake events, lifecycle wiring, Chat/Plans creation, permission denials, restart,
+expired claims, uncertain sends, cancelled reminders, daily rollover and owner
+isolation. The async API harness includes a test-only heartbeat for environments
+that restrict thread-to-event-loop wakeups; it does not change the server runtime.
+
+For real acceptance, create a reminder a few minutes ahead, close Chat and verify
+one device notification. Repeat with a restart before its due time. Cancel another
+before its due time and verify no notification. Test provider failure, then check
+that `unknown` is not resent on restart. Do not claim real-device delivery from
+a fake-provider test or the `accepted` status alone.
+
+Verification on 2026-12-28: 53 focused tests passed across notification workflow,
+scheduler, Apprise, permissions, task replay, speech, LiveKit and CLI checks.
+Repository Ruff lint/format, Pyright, frontend production build and Git whitespace
+checks passed. Local destination validation returned `configured` without sending.
+The existing Step 7 demo using synchronous TestClient stalled in this environment;
+the broader run containing it timed out after 45 seconds, so full-suite success is
+not claimed. Real-device delivery has not been tested by this change.
+
+
+## Reminder creation and duplicate prevention
+
+See [ADR-007](../decisions/ADR-007-reminder-creation-identity.md) for the accepted
+identity, permissions and migration rules.
+
+Both Chat and Plans now use host operations, permission checks, the single
+executor and read-back receipts. Direct `POST /api/reminders` clients must send
+`request_key` with the reminder fields. Create that key once per action and keep
+it during network retries. The response includes `operation_id`, `replayed`,
+`duplicate` and an honest message. Reusing a key with different arguments returns
+409. Changing meaningful settings on an occupied identity also returns 409;
+it does not silently overwrite the existing reminder.
+
+A repeated title/time with equivalent settings returns the existing reminder.
+One-time identities use an exact UTC instant. Daily identities use local clock
+minute plus timezone, so moving the next occurrence forward cannot break the
+unique index. New daily schedules require whole minutes. Repeating an existing
+daily rule with a different start date reuses the series and reports its stored
+next time. A snooze preserves that series' regular daily clock time.
+
+Paused reminders reserve their identity too. Repeating failed or uncertain sends
+does not create a fresh notification. To intentionally replace a reminder, cancel
+it and submit a new action/key. A retry of its original operation still returns
+its historical result. Different titles or times remain separate reminders;
+similar wording does not trigger fuzzy matching.
+
+### Apply upgrade 0009 safely
+
+1. Stop the existing backend, including its notification worker. Do not start
+   another worker against the same directory during the upgrade.
+2. Start the backend normally. The migration runner saves a `0600` backup under
+   the data directory's `backups/pre-upgrade-*.db` before a version change.
+   Backups contain private user data; keep them local and manage retention.
+3. The migration keeps one exact legacy copy, preferring an already-attempted
+   delivery and otherwise the oldest. It cancels redundant copies and pending
+   occurrences, records `duplicate_of` and preserves rows, receipts and past
+   delivery evidence. It sends no notification. Differing settings/pause state
+   cause a clear review error before schema changes, rather than silent merging.
+4. The worker rebuilds timers from the resulting host records. Plans shows an
+   archive note for cancelled duplicate copies. Already-sent alerts cannot be
+   withdrawn from the receiving device by this cleanup.
+5. Test one reminder through Chat, repeat it, then try Plans with the same title
+   and time. Expect one active record and one notification. Try a different
+   message/settings and verify that a conflict is shown. Repeat after restart.
+
+A private-copy rehearsal of the local database on 2026-12-28 retained all four
+reminder records and archived one duplicate. This rehearsal did not modify the
+original database or send notifications. The new UI guards/build have automated
+checks; a browser interaction trial remains part of live acceptance.
+
+
+Creation-fix verification on 2026-12-28: 72 focused tests passed, including 18
+identity/migration cases and existing notification, scheduler, permission, replay,
+backup, speech, LiveKit and CLI checks. Ruff lint/format, Pyright and the frontend
+production build passed. A full-suite attempt with a temporary selector heartbeat
+advanced through API/graph/voice checks but stalled at the MCP stdio boundary;
+full-suite success is not claimed. No application behavior or assertions were
+patched by that temporary test runner, and it was not added to the repository.
+The live worker was still running at handoff, so the original database remains
+unchanged until backend restart. No live notifications were sent by these tests.
+
+## Personal setup and editable profile
+
+Restart the backend through its usual `serve` command after this change. Normal
+startup upgrades `host.db` through migration `0010_personal_profiles`; the
+existing upgrade backup mechanism still applies. Stop the old server before
+upgrading so its notification worker releases the database worker lock. Run
+`uv sync --locked --inexact` to install the locked timezone data dependency while
+keeping optional packages already installed. No model download, Mem0 configuration
+or new environment setting is required. Python uses packaged `tzdata` when system
+timezone files are missing, including browser names such as `Asia/Calcutta`.
+
+Open **Your profile** in the frontend. New users are offered optional setup.
+Enter an optional name and check the detected time zone, then answer five short
+questions about your situation, goals, usual day, obstacles and desired support.
+Review before confirming. **Save and continue later** keeps unfinished answers out of
+agent context. Return to Your profile to resume, edit, skip or clear.
+
+Goals and routines are saved in their existing sections at confirmation. Removing
+one from the profile does not delete that separate record. Clearing removes the
+profile and its draft, not saved goals, routines, separate memories, historical
+requests or database backups. Check-in choices are preferences only; this setup
+does not schedule notifications or change tool permissions.
+
+### Synthetic automated checks
+
+```bash
+uv run pytest -q agent_platform/tests/integration/test_personal_profile.py
+cd frontend
+npm run build
+```
+
+The profile tests exercise draft persistence, linked records, atomic saves,
+revision conflicts, account separation, authentication/origin checks, clearing,
+migration from 0009 and fresh context in a host-run Life Agent request. They use
+synthetic identities and fake models, with no external writes.
+
+### Browser and real-use acceptance still needed
+
+1. Start setup, skip a question, go back and review; use keyboard navigation too.
+2. Save a partial draft and reload. Resume it; the chat agent must not use its
+   unconfirmed answers. Confirm, then check the readable overview and native
+   goal/routine records.
+3. Ask “What should I do now?” Change the main goal in Your profile and ask again
+   with a new request. Check that the agent uses the correction. This verifies
+   context, not full live-calendar planning.
+4. Edit from two tabs. Save the first, then the second. The second must report a
+   conflict and keep local answers until you choose to reload.
+5. Clear the profile. Its overview must be empty; saved goals/routines remain.
+   Verify an existing reminder still follows its normal permission/delivery path.
+6. Try a second signed-in account and verify it cannot see the first profile.
+7. Try the phone layout, a changing day, an unknown routine, a non-default time
+   zone and an incomplete custom check-in preference. Check useful validation.
+
+See [ADR-008](../decisions/ADR-008-personal-context-and-daily-guidance.md) for scope.
+Full current-task/calendar-aware planning, automatic check-ins and native live
+call personalization are subsequent work, not established by these tests.
+
+### Natural guidance acceptance after prompt cleanup
+
+The main chat prompt defines behavior and action intent. Schema limits,
+validation, permissions, idempotency and write coordination remain backend-owned.
+The Daily Planning skill contains planning steps without a compulsory reply
+layout. Restart the backend to reload both the prompt and catalog skill version
+1.0.1. No frontend build or database migration is needed for this cleanup.
+
+The system prompt shrank from 2,264 to 1,385 characters. This is a character
+measurement, not provider-reported token usage. Profile, memory, schema and
+routing inputs remain additional context; exact token tracking is still open.
+
+Use synthetic data for these model-quality checks. Fake model tests verify the
+request/response plumbing and safety boundaries, not the quality of real replies.
+
+| Request and supplied context | Expected behavior |
+| --- | --- |
+| “What should I do now? I have 45 minutes.” Only a broad project goal is known. | Ask which part is current or where work stopped. Do not invent project tasks or fill the answer with generic focus advice. |
+| Same request with a known next task and a realistic estimate. | Suggest a concrete first step that fits. A clock range and closing offer are optional. |
+| “Plan my afternoon” with supplied tasks, estimates and fixed commitments. | Use a timetable if helpful, preserve fixed duties, explain any shortfall and identify work that must wait. |
+| “Help me plan” with no request to save work. | Provide advice; task/reminder proposal lists stay empty. |
+| “Remind me at 9 tomorrow.” | Interpret the time using the supplied timezone/current time; propose a reminder and leave saving/verification to the host. |
+
+Recent conversation, current task/calendar retrieval and actual usage reporting
+remain follow-up work. A shorter prompt cannot supply missing project context.

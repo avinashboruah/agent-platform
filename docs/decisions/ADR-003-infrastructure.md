@@ -34,4 +34,13 @@ The host remains responsible for consent, validation of business rules, executio
 
 ## Review
 
+Local notification rollout: `serve` owns one APScheduler instance and a separate
+trusted `scheduler.db`. Durable callbacks emit wake events containing opaque IDs;
+the runtime listener uses injected host/provider dependencies to claim and send.
+An APScheduler interval job reconciles new schedules and expired claims every
+15 seconds. There is no additional custom timer loop. A local process lock
+prevents two workers sharing this store. This implementation currently uses
+Unix file locking and one explicitly configured local user's destination.
+Hosted per-user destinations and a separately deployed worker remain future work.
+
 The owner accepted these choices during architecture review. No integration results are claimed. Before enabling each feature, test the [architecture boundaries](../02-architecture/system-architecture.md#implementation-boundaries) and [failure cases](../02-architecture/system-architecture.md#failure-modes-and-acceptance-tests). Include migration and restore, duplicate triggers, cancellation during downtime, a locked keyring, revoked MCP access and a streamed tool call interrupted mid-argument. Revisit a library if its behavior breaks host policy, portability or recovery guarantees.

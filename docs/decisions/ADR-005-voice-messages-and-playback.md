@@ -33,6 +33,12 @@ The explicit `prepare` command downloads inference weights, the chosen voice and
 
 ## Evidence and remaining checks
 
+Speaches is a source reference for improving our existing worker. The owner
+clarified that it must not become a runtime service dependency. The experimental
+HTTP adapter, provider factory and deployment configuration were removed.
+Potential improvements remain proposals in the [research notes](../08-engineering/speaches-reuse.md);
+no switch to ONNX or new model lifecycle policy is accepted by this review.
+
 Offline tests cover API authorization and limits, transcription without automatic actions/TTS, corrupt and overlong audio, request cancellation, process reuse, timeout cleanup and disabled configuration. Frontend type/build checks cover integration. Python 3.12 grammar is checked independently of the main interpreter.
 
 This session could not install the worker: the Python download failed because DNS/network access was unavailable. `espeak-ng` is also absent. Therefore dependency resolution, the separate worker lockfile, actual model loading, English transcription quality, playback quality, latency and RAM use remain unverified. Do not treat fake-provider tests as live inference evidence. Complete [local speech setup](../08-engineering/development.md#local-voice-messages-and-optional-playback), then record a real benchmark before release.

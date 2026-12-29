@@ -14,3 +14,6 @@ Use an ADR when a choice affects multiple packages, data ownership, public contr
 | [ADR-003 — Infrastructure libraries and host control](ADR-003-infrastructure.md) | Accepted | [#8](https://github.com/avinashboruah/agent-platform/issues/8), [#19](https://github.com/avinashboruah/agent-platform/issues/19), [#23](https://github.com/avinashboruah/agent-platform/issues/23), [#69](https://github.com/avinashboruah/agent-platform/issues/69) |
 | [ADR-004 — Store hosted tool connections per user](ADR-004-hosted-user-connections.md) | Accepted | [#56](https://github.com/avinashboruah/agent-platform/issues/56) |
 | [ADR-005 — Voice messages and optional local playback](ADR-005-voice-messages-and-playback.md) | Accepted | [#84](https://github.com/avinashboruah/agent-platform/issues/84) |
+| [ADR-006 — Share verified skill packages and isolate routing per user](ADR-006-skill-storage-and-routing.md) | Accepted | [#28](https://github.com/avinashboruah/agent-platform/issues/28), [#65](https://github.com/avinashboruah/agent-platform/issues/65) |
+| [ADR-007 — Reminder retries and duplicate creation](ADR-007-reminder-creation-identity.md) | Accepted | Reminder notification workflow |
+| [ADR-008 — Personal context and useful daily guidance](ADR-008-personal-context-and-daily-guidance.md) | Accepted; initial profile implemented | User profile and connected daily workflow |

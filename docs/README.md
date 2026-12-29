@@ -10,6 +10,7 @@
 | See proposed assistant behavior | [Life Agent blueprint](../agents/life-agent/README.md) |
 | Prepare a proposal or research note | [Document template](templates/document.md) |
 | Trace a major decision | [Decision index](decisions/README.md) |
+| Connect personal context to useful daily guidance | [Profile and daily workflow decision](decisions/ADR-008-personal-context-and-daily-guidance.md) |
 | Review a change | [Contribution guide](../CONTRIBUTING.md) |
 
 ## Working standards
