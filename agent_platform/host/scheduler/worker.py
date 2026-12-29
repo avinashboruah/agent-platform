@@ -305,10 +305,20 @@ def reconcile_missed_occurrences(
     user_id: str,
     now: datetime,
     grace: timedelta = timedelta(minutes=15),
+    account_id: str | None = None,
+    agent_id: str | None = None,
+    channel: str | None = None,
 ) -> MissedSummary:
     """Summarize overdue un-dispatched occurrences instead of firing a stale alert burst."""
     cutoff = _iso_utc(now - grace)
     stamp = _iso_utc(now)
+    scope = []
+    if account_id is not None:
+        scope.append(reminders.c.account_id == account_id)
+    if agent_id is not None:
+        scope.append(reminders.c.agent_id == agent_id)
+    if channel is not None:
+        scope.append(reminders.c.channel == channel)
     with engine.begin() as conn:
         rows = conn.execute(
             select(
@@ -320,10 +330,18 @@ def reconcile_missed_occurrences(
                 and_(
                     reminder_occurrences.c.tenant_id == tenant_id,
                     reminder_occurrences.c.user_id == user_id,
-                    reminder_occurrences.c.state == "scheduled",
+                    or_(
+                        reminder_occurrences.c.state == "scheduled",
+                        and_(
+                            reminder_occurrences.c.state == "claimed",
+                            reminder_occurrences.c.lease_expires_at <= stamp,
+                        ),
+                    ),
                     reminder_occurrences.c.skipped == 0,
                     reminder_occurrences.c.intended_for < cutoff,
                     reminders.c.state.in_(["active", "snoozed"]),
+                    reminder_occurrences.c.schedule_revision == reminders.c.revision,
+                    *scope,
                 )
             )
             .order_by(reminder_occurrences.c.intended_for.asc())

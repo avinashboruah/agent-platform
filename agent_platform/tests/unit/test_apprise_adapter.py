@@ -109,3 +109,47 @@ def test_apprise_locked_keyring_and_timeout_fail_safely() -> None:
     assert err_out.state == "unknown"
     assert err_out.reason == "provider_error"
     assert secret_url not in err_out.reason
+
+
+def test_configuration_check_validates_without_sending() -> None:
+    client = _FakeAppriseClient()
+    provider = AppriseNotificationProvider(
+        url="ntfy://synthetic-topic",
+        client_factory=lambda: client,
+    )
+    assert provider.configuration_status() == "configured"
+    assert not client.calls
+    invalid = AppriseNotificationProvider(
+        url="invalid-destination",
+        client_factory=lambda: _FakeAppriseClient(add_ok=False),
+    )
+    assert invalid.configuration_status() == "invalid_destination"
+    missing = AppriseNotificationProvider(allow_env_fallback=False, keyring_lookup=lambda _: None)
+    assert missing.configuration_status() == "destination_not_configured"
+
+
+def test_private_client_suppresses_destination_logs(caplog, monkeypatch) -> None:
+    import logging
+
+    import pytest
+
+    apprise = pytest.importorskip("apprise")
+    from agent_platform.adapters.notifications.apprise_adapter import _PrivateAppriseClient
+
+    secret = "ntfy://synthetic-private-topic"
+
+    def logged_add(self, url):
+        logging.getLogger("apprise").warning("Destination: %s", url)
+        return True
+
+    def logged_notify(self, **kwargs):
+        logging.getLogger("apprise").warning("Destination: %s", secret)
+        return True
+
+    monkeypatch.setattr(apprise.Apprise, "add", logged_add)
+    monkeypatch.setattr(apprise.Apprise, "notify", logged_notify)
+    with caplog.at_level(logging.DEBUG):
+        client = _PrivateAppriseClient()
+        assert client.add(secret)
+        assert client.notify(body="Synthetic reminder")
+    assert secret not in caplog.text

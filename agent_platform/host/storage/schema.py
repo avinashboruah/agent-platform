@@ -15,9 +15,26 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    text,
 )
 
 metadata = MetaData()
+
+user_profiles = Table(
+    "user_profiles",
+    metadata,
+    Column("tenant_id", String(128), primary_key=True),
+    Column("user_id", String(128), primary_key=True),
+    Column("account_id", String(128), primary_key=True),
+    Column("revision", Integer, nullable=False),
+    Column("state", String(32), nullable=False),
+    Column("confirmed_json", Text, nullable=True),
+    Column("context_cleared", Boolean, nullable=False, server_default=text("0")),
+    Column("draft_json", Text, nullable=True),
+    Column("updated_at", String(64), nullable=False),
+    CheckConstraint("revision >= 1", name="ck_user_profiles_revision"),
+    CheckConstraint("state IN ('draft', 'completed', 'skipped')", name="ck_user_profiles_state"),
+)
 
 permissions = Table(
     "permissions",
@@ -265,6 +282,10 @@ reminders = Table(
     Column("account_id", String(128), nullable=False),
     Column("agent_id", String(128), nullable=False, server_default="life-agent"),
     Column("title", String(1000), nullable=False),
+    Column("normalized_title", String(1000), nullable=False),
+    Column("schedule_key", String(256), nullable=False),
+    Column("source_operation_id", String(128), nullable=True),
+    Column("duplicate_of", String(128), nullable=True),
     Column("message", Text, nullable=False),
     Column("kind", String(32), nullable=False),
     Column("timezone", String(128), nullable=False),
@@ -289,6 +310,19 @@ reminders = Table(
     CheckConstraint("revision >= 1", name="ck_reminders_revision"),
     CheckConstraint("trigger_sync_pending IN (0, 1)", name="ck_reminders_sync_bool"),
     Index("ix_reminders_owner_state", "tenant_id", "user_id", "state"),
+    Index("uq_reminders_source_op", "source_operation_id", unique=True),
+    Index(
+        "uq_reminders_schedule",
+        "tenant_id",
+        "user_id",
+        "account_id",
+        "agent_id",
+        "kind",
+        "normalized_title",
+        "schedule_key",
+        unique=True,
+        sqlite_where=text("state IN ('active', 'snoozed', 'paused')"),
+    ),
 )
 
 provider_connections = Table(
@@ -410,4 +444,15 @@ workspace_services = Table(
     Column("enabled", Boolean(), nullable=False),
     Column("bindings_json", Text(), nullable=False),
     Column("last_error", Text(), nullable=True),
+)
+
+user_skills = Table(
+    "user_skills",
+    metadata,
+    Column("tenant_id", String(128), primary_key=True),
+    Column("user_id", String(128), primary_key=True),
+    Column("agent_id", String(128), primary_key=True),
+    Column("skill_id", String(64), primary_key=True),
+    Column("enabled", Boolean(), nullable=False),
+    Column("updated_at", String(64), nullable=False),
 )

@@ -13,6 +13,7 @@ from sqlalchemy import Connection, Engine, and_, insert, select
 
 from agent_platform.host.errors import NotFoundError, RequestKeyConflictError
 from agent_platform.host.storage.schema import operations, receipts, request_keys
+from agent_platform.host.storage.transactions import write_transaction
 from agent_platform.shared.contracts import (
     ActionReceipt,
     HostRequest,
@@ -225,7 +226,7 @@ def register_request_operation(
         canonical_args_json=proposal.canonical_args_json,
     )
     stamp = _iso_utc(now)
-    with engine.begin() as conn:
+    with write_transaction(engine) as conn:
         existing_key = conn.execute(
             select(request_keys.c.intent_hash, request_keys.c.operation_id).where(
                 and_(

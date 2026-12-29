@@ -29,6 +29,14 @@ class RequestKeyConflictError(HostError):
     code = "request_key_conflict"
 
 
+class ReminderConflictError(HostError):
+    code = "reminder_conflict"
+
+
+class RecordConflictError(HostError):
+    code = "record_conflict"
+
+
 class ApprovalConflictError(HostError):
     code = "approval_conflict"
 

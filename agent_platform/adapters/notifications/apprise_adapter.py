@@ -28,10 +28,28 @@ def _load_url_from_keyring(channel: str) -> str | None:
         raise RuntimeError("keyring_unavailable") from exc
 
 
-def _default_apprise_client() -> Any:
-    import apprise
+class _PrivateAppriseClient:
+    """Single-destination synchronous sends with upstream diagnostic logs suppressed."""
 
-    return apprise.Apprise()
+    def __init__(self) -> None:
+        import apprise
+        from apprise.logger import quiet_logs
+
+        self._quiet_logs = quiet_logs
+        with quiet_logs():
+            self._client = apprise.Apprise(asset=apprise.AppriseAsset(async_mode=False))
+
+    def add(self, url: str) -> bool:
+        with self._quiet_logs():
+            return bool(self._client.add(url))
+
+    def notify(self, **kwargs: Any) -> bool:
+        with self._quiet_logs():
+            return bool(self._client.notify(**kwargs))
+
+
+def _default_apprise_client() -> Any:
+    return _PrivateAppriseClient()
 
 
 class AppriseNotificationProvider:
@@ -68,6 +86,24 @@ class AppriseNotificationProvider:
             if env_url:
                 return env_url, None
         return None, "destination_not_configured"
+
+    def configuration_status(self, channel: str = "apprise") -> str:
+        """Check local setup without sending or returning any destination details."""
+        try:
+            url, error = self._resolve_url(channel)
+        except Exception:
+            return "keyring_unavailable"
+        if error is not None or not url:
+            return error or "destination_not_configured"
+        try:
+            client = self._client_factory()
+            if not client.add(url):
+                return "invalid_destination"
+        except ImportError:
+            return "apprise_not_installed"
+        except Exception:
+            return "provider_init_error"
+        return "configured"
 
     def send(self, request: NotificationRequest) -> NotificationOutcome:
         """Send one notification and report honest accepted/failed/unknown state."""

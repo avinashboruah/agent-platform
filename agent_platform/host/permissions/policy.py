@@ -15,6 +15,7 @@ PolicyEffect = Literal["allow_auto", "needs_approval", "deny"]
 
 DIRECT_USER_REQUEST_SOURCES = frozenset({"cli", "web", "livekit"})
 DIRECT_USER_DATA_SOURCES = frozenset({"user", "local"})
+DIRECT_AUTO_TOOLS = frozenset({"tasks.create", "reminders.create"})
 
 
 def _iso_utc(now: datetime) -> str:
@@ -116,7 +117,7 @@ def evaluate_policy(
         return "deny"
     effect: str = row[0]
     if effect == "allow_auto":
-        if tool_name == "tasks.create" and not _is_direct_user_origin(
+        if tool_name in DIRECT_AUTO_TOOLS and not _is_direct_user_origin(
             sources=sources,
             request_source=request_source,
         ):
@@ -187,5 +188,37 @@ def seed_local_task_policy(
         account_id=account_id,
         tool_name="tasks.create",
         effect=tasks_create_effect,
+        now=now,
+    )
+    _seed_permission_if_missing(
+        conn,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        agent_id=agent_id,
+        account_id=account_id,
+        tool_name="reminders.create",
+        effect="allow_auto",
+        now=now,
+    )
+
+
+def seed_notification_policy(
+    conn: Connection,
+    *,
+    tenant_id: str,
+    user_id: str,
+    account_id: str,
+    agent_id: str = "life-agent",
+    now: datetime,
+) -> None:
+    """Enable opted-in local reminder delivery, preserving any existing denial."""
+    _seed_permission_if_missing(
+        conn,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        account_id=account_id,
+        agent_id=agent_id,
+        tool_name="notifications.send",
+        effect="allow_auto",
         now=now,
     )

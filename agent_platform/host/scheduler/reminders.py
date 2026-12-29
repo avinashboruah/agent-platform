@@ -12,8 +12,15 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Engine, and_, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from agent_platform.host.errors import NotFoundError
+from agent_platform.host.errors import NotFoundError, ReminderConflictError
+from agent_platform.host.scheduler.identity import (
+    RESERVING_STATES,
+    equivalent_settings,
+    normalized_title,
+    schedule_key,
+)
 from agent_platform.host.storage.schema import coaching_settings, reminder_occurrences, reminders
+from agent_platform.host.storage.transactions import write_transaction
 from agent_platform.shared.contracts import validate_timezone
 
 ReminderKind = Literal["reminder", "checkin"]
@@ -73,6 +80,14 @@ class ReminderRecord:
     expires_at: str | None
     channel: str
     trigger_sync_pending: bool
+    source_operation_id: str | None = None
+    duplicate_of: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReminderCreation:
+    record: ReminderRecord
+    created: bool
 
 
 def _row_to_reminder(row: Any) -> ReminderRecord:
@@ -97,7 +112,179 @@ def _row_to_reminder(row: Any) -> ReminderRecord:
         expires_at=m["expires_at"],
         channel=m["channel"],
         trigger_sync_pending=bool(m["trigger_sync_pending"]),
+        source_operation_id=m["source_operation_id"],
+        duplicate_of=m["duplicate_of"],
     )
+
+
+def create_reminder_conn(
+    conn: Any,
+    *,
+    tenant_id: str,
+    user_id: str,
+    account_id: str,
+    title: str,
+    message: str,
+    timezone: str,
+    scheduled_for: datetime,
+    now: datetime,
+    agent_id: str = "life-agent",
+    kind: ReminderKind = "reminder",
+    recurrence: Recurrence = "once",
+    quiet_start: str | None = None,
+    quiet_end: str | None = None,
+    expires_at: datetime | None = None,
+    channel: str = "fake",
+    source_operation_id: str | None = None,
+) -> ReminderCreation:
+    """Persist a reminder and its initial occurrence inside an existing transaction."""
+    if scheduled_for.tzinfo is None:
+        raise ValueError("scheduled_for must be timezone-aware")
+    if (
+        not normalized_title(title)
+        or kind not in {"reminder", "checkin"}
+        or recurrence not in {"once", "daily"}
+    ):
+        raise ValueError("Invalid reminder title, kind or recurrence")
+    if expires_at is not None and expires_at.tzinfo is None:
+        raise ValueError("expires_at must be timezone-aware")
+    if recurrence == "daily" and (scheduled_for.second or scheduled_for.microsecond):
+        raise ValueError("Daily reminders use whole-minute local times")
+    message = message.strip() or title.strip()
+    tz_name = validate_timezone(timezone)
+    _validate_hhmm(quiet_start, "quiet_start")
+    _validate_hhmm(quiet_end, "quiet_end")
+    local_dt = scheduled_for.astimezone(ZoneInfo(tz_name))
+    stamp = _iso_utc(now)
+    reminder_id = f"rem_{uuid4().hex}"
+    scheduled_utc = _iso_utc(scheduled_for)
+    identity = schedule_key(recurrence=recurrence, scheduled_for=scheduled_for, timezone=tz_name)
+    settings = dict(
+        title=title,
+        message=message,
+        timezone=tz_name,
+        channel=channel,
+        quiet_start=quiet_start,
+        quiet_end=quiet_end,
+        expires_at=expires_at,
+    )
+    match = and_(
+        reminders.c.tenant_id == tenant_id,
+        reminders.c.user_id == user_id,
+        reminders.c.account_id == account_id,
+        reminders.c.agent_id == agent_id,
+        reminders.c.kind == kind,
+        reminders.c.normalized_title == normalized_title(title),
+        reminders.c.schedule_key == identity,
+        reminders.c.state.in_(RESERVING_STATES),
+    )
+    if source_operation_id is not None:
+        prior = conn.execute(
+            select(reminders).where(
+                reminders.c.source_operation_id == source_operation_id,
+            )
+        ).first()
+        if prior is not None:
+            data = prior._mapping
+            if (
+                data["tenant_id"],
+                data["user_id"],
+                data["account_id"],
+                data["agent_id"],
+                data["kind"],
+                data["normalized_title"],
+                data["schedule_key"],
+            ) != (
+                tenant_id,
+                user_id,
+                account_id,
+                agent_id,
+                kind,
+                normalized_title(title),
+                identity,
+            ) or not equivalent_settings(data, settings):
+                raise ReminderConflictError("This operation is already bound to another reminder.")
+            return ReminderCreation(_row_to_reminder(prior), False)
+    occ_key = occurrence_key_for(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        reminder_id=reminder_id,
+        schedule_revision=1,
+        intended_for=scheduled_for,
+        channel=channel,
+    )
+    result = conn.execute(
+        sqlite_insert(reminders)
+        .values(
+            reminder_id=reminder_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            account_id=account_id,
+            agent_id=agent_id,
+            title=title.strip(),
+            normalized_title=normalized_title(title),
+            schedule_key=identity,
+            source_operation_id=source_operation_id,
+            duplicate_of=None,
+            message=message.strip(),
+            kind=kind,
+            timezone=tz_name,
+            scheduled_for=scheduled_utc,
+            local_time=local_dt.strftime("%H:%M"),
+            recurrence=recurrence,
+            revision=1,
+            state="active",
+            quiet_start=quiet_start,
+            quiet_end=quiet_end,
+            expires_at=_iso_utc(expires_at) if expires_at is not None else None,
+            channel=channel,
+            trigger_sync_pending=1,
+            created_at=stamp,
+            updated_at=stamp,
+        )
+        .on_conflict_do_nothing(
+            index_elements=[
+                "tenant_id",
+                "user_id",
+                "account_id",
+                "agent_id",
+                "kind",
+                "normalized_title",
+                "schedule_key",
+            ],
+            index_where=reminders.c.state.in_(RESERVING_STATES),
+        )
+    )
+    if result.rowcount == 0:
+        existing = conn.execute(select(reminders).where(match)).one()
+        if not equivalent_settings(existing._mapping, settings):
+            raise ReminderConflictError(
+                "A reminder already uses this title and schedule with different settings. "
+                "Review or cancel it before creating another."
+            )
+        return ReminderCreation(_row_to_reminder(existing), False)
+    conn.execute(
+        insert(reminder_occurrences).values(
+            occurrence_id=f"occ_{uuid4().hex}",
+            reminder_id=reminder_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            schedule_revision=1,
+            intended_for=scheduled_utc,
+            occurrence_key=occ_key,
+            skipped=0,
+            state="scheduled",
+            worker_id=None,
+            lease_expires_at=None,
+            claim_generation=0,
+            operation_id=None,
+            external_id=None,
+            reason=None,
+            updated_at=stamp,
+        )
+    )
+    row = conn.execute(select(reminders).where(reminders.c.reminder_id == reminder_id)).one()
+    return ReminderCreation(_row_to_reminder(row), True)
 
 
 def create_reminder(
@@ -118,73 +305,29 @@ def create_reminder(
     quiet_end: str | None = None,
     expires_at: datetime | None = None,
     channel: str = "fake",
+    source_operation_id: str | None = None,
 ) -> ReminderRecord:
     """Persist a reminder and its initial occurrence + sync flag in one transaction."""
-    if scheduled_for.tzinfo is None:
-        raise ValueError("scheduled_for must be timezone-aware")
-    tz_name = validate_timezone(timezone)
-    _validate_hhmm(quiet_start, "quiet_start")
-    _validate_hhmm(quiet_end, "quiet_end")
-    local_dt = scheduled_for.astimezone(ZoneInfo(tz_name))
-    stamp = _iso_utc(now)
-    reminder_id = f"rem_{uuid4().hex}"
-    scheduled_utc = _iso_utc(scheduled_for)
-    occ_key = occurrence_key_for(
-        tenant_id=tenant_id,
-        user_id=user_id,
-        reminder_id=reminder_id,
-        schedule_revision=1,
-        intended_for=scheduled_for,
-        channel=channel,
-    )
-    with engine.begin() as conn:
-        conn.execute(
-            insert(reminders).values(
-                reminder_id=reminder_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                account_id=account_id,
-                agent_id=agent_id,
-                title=title.strip(),
-                message=message.strip(),
-                kind=kind,
-                timezone=tz_name,
-                scheduled_for=scheduled_utc,
-                local_time=local_dt.strftime("%H:%M"),
-                recurrence=recurrence,
-                revision=1,
-                state="active",
-                quiet_start=quiet_start,
-                quiet_end=quiet_end,
-                expires_at=_iso_utc(expires_at) if expires_at is not None else None,
-                channel=channel,
-                trigger_sync_pending=1,
-                created_at=stamp,
-                updated_at=stamp,
-            )
-        )
-        conn.execute(
-            insert(reminder_occurrences).values(
-                occurrence_id=f"occ_{uuid4().hex}",
-                reminder_id=reminder_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                schedule_revision=1,
-                intended_for=scheduled_utc,
-                occurrence_key=occ_key,
-                skipped=0,
-                state="scheduled",
-                worker_id=None,
-                lease_expires_at=None,
-                claim_generation=0,
-                operation_id=None,
-                external_id=None,
-                reason=None,
-                updated_at=stamp,
-            )
-        )
-        row = conn.execute(select(reminders).where(reminders.c.reminder_id == reminder_id)).one()
-        return _row_to_reminder(row)
+    with write_transaction(engine) as conn:
+        return create_reminder_conn(
+            conn,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            account_id=account_id,
+            title=title,
+            message=message,
+            timezone=timezone,
+            scheduled_for=scheduled_for,
+            now=now,
+            agent_id=agent_id,
+            kind=kind,
+            recurrence=recurrence,
+            quiet_start=quiet_start,
+            quiet_end=quiet_end,
+            expires_at=expires_at,
+            channel=channel,
+            source_operation_id=source_operation_id,
+        ).record
 
 
 def snooze_reminder(
@@ -200,7 +343,7 @@ def snooze_reminder(
     if new_time.tzinfo is None:
         raise ValueError("new_time must be timezone-aware")
     stamp = _iso_utc(now)
-    with engine.begin() as conn:
+    with write_transaction(engine) as conn:
         row = conn.execute(
             select(reminders).where(
                 and_(
@@ -215,6 +358,27 @@ def snooze_reminder(
         current = _row_to_reminder(row)
         if current.state == "cancelled":
             raise ValueError("Cannot snooze a cancelled reminder.")
+        next_identity = schedule_key(
+            recurrence=current.recurrence,
+            scheduled_for=new_time,
+            timezone=current.timezone,
+            local_time=current.local_time if current.recurrence == "daily" else None,
+        )
+        occupied = conn.execute(
+            select(reminders.c.reminder_id).where(
+                reminders.c.tenant_id == tenant_id,
+                reminders.c.user_id == user_id,
+                reminders.c.account_id == current.account_id,
+                reminders.c.agent_id == current.agent_id,
+                reminders.c.kind == current.kind,
+                reminders.c.normalized_title == normalized_title(current.title),
+                reminders.c.schedule_key == next_identity,
+                reminders.c.state.in_(RESERVING_STATES),
+                reminders.c.reminder_id != reminder_id,
+            )
+        ).first()
+        if occupied is not None:
+            raise ReminderConflictError("Another reminder already occupies the snoozed schedule.")
         next_rev = current.revision + 1
         scheduled_utc = _iso_utc(new_time)
         local_dt = new_time.astimezone(ZoneInfo(current.timezone))
@@ -243,7 +407,10 @@ def snooze_reminder(
                 revision=next_rev,
                 state="snoozed",
                 scheduled_for=scheduled_utc,
-                local_time=local_dt.strftime("%H:%M"),
+                local_time=current.local_time
+                if current.recurrence == "daily"
+                else local_dt.strftime("%H:%M"),
+                schedule_key=next_identity,
                 trigger_sync_pending=1,
                 updated_at=stamp,
             )
@@ -291,7 +458,7 @@ def cancel_reminder(
 ) -> ReminderRecord:
     """Cancel a reminder and flag its trigger for removal in one transaction."""
     stamp = _iso_utc(now)
-    with engine.begin() as conn:
+    with write_transaction(engine) as conn:
         row = conn.execute(
             select(reminders).where(
                 and_(
@@ -422,6 +589,50 @@ def list_reminders(engine: Engine, *, tenant_id: str, user_id: str) -> list[Remi
         return [_row_to_reminder(r) for r in rows]
 
 
+def get_reminder(
+    engine: Engine, *, tenant_id: str, user_id: str, reminder_id: str
+) -> ReminderRecord:
+    with engine.connect() as conn:
+        row = conn.execute(
+            select(reminders).where(
+                reminders.c.reminder_id == reminder_id,
+                reminders.c.tenant_id == tenant_id,
+                reminders.c.user_id == user_id,
+            )
+        ).first()
+    if row is None:
+        raise NotFoundError("Reminder not found.")
+    return _row_to_reminder(row)
+
+
+def reminder_delivery_states(
+    engine: Engine,
+    *,
+    tenant_id: str,
+    user_id: str,
+) -> dict[str, dict[str, str | None]]:
+    """Expose current-revision delivery evidence without destinations or payloads."""
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(
+                reminder_occurrences.c.reminder_id,
+                reminder_occurrences.c.state,
+                reminder_occurrences.c.reason,
+            )
+            .join(reminders, reminders.c.reminder_id == reminder_occurrences.c.reminder_id)
+            .where(
+                reminder_occurrences.c.tenant_id == tenant_id,
+                reminder_occurrences.c.user_id == user_id,
+                reminder_occurrences.c.schedule_revision == reminders.c.revision,
+            )
+            .order_by(reminder_occurrences.c.intended_for.desc())
+        ).all()
+    result: dict[str, dict[str, str | None]] = {}
+    for reminder_id, state, reason in rows:
+        result.setdefault(reminder_id, {"state": state, "reason": reason})
+    return result
+
+
 def schedule_next_daily_occurrence(
     engine: Engine,
     *,
@@ -430,13 +641,25 @@ def schedule_next_daily_occurrence(
     now: datetime,
 ) -> str | None:
     """Create the next day's occurrence for an active daily reminder (idempotent)."""
-    with engine.begin() as conn:
+    with write_transaction(engine) as conn:
         row = conn.execute(select(reminders).where(reminders.c.reminder_id == reminder_id)).first()
         if row is None:
             return None
         rem = _row_to_reminder(row)
         if rem.recurrence != "daily" or rem.state not in {"active", "snoozed"}:
             return None
+
+        pending = conn.execute(
+            select(reminder_occurrences.c.occurrence_id)
+            .where(
+                reminder_occurrences.c.reminder_id == reminder_id,
+                reminder_occurrences.c.schedule_revision == rem.revision,
+                reminder_occurrences.c.state.in_(["scheduled", "claimed", "dispatching"]),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if pending is not None:
+            return pending
 
         tz = ZoneInfo(rem.timezone)
         local_prev = after_utc.astimezone(tz)

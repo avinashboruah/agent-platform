@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import Connection, Engine, and_, select, update
 
 from agent_platform.adapters.calendar.fake import FakeCalendarProvider
-from agent_platform.host.errors import InvalidActionError
+from agent_platform.host.errors import InvalidActionError, ReminderConflictError
 from agent_platform.host.operations.service import (
     OperationRecord,
     get_latest_receipt_conn,
@@ -18,7 +19,9 @@ from agent_platform.host.operations.service import (
     record_receipt_conn,
 )
 from agent_platform.host.permissions.policy import evaluate_policy
-from agent_platform.host.storage.schema import approvals, operations
+from agent_platform.host.scheduler.reminders import create_reminder_conn
+from agent_platform.host.storage.schema import approvals, operations, reminder_occurrences
+from agent_platform.host.storage.transactions import write_transaction
 from agent_platform.host.tools.tasks import (
     CompleteTaskArgs,
     CreateTaskArgs,
@@ -38,10 +41,29 @@ _SUPPORTED_TOOLS = frozenset(
         "tasks.update",
         "tasks.complete",
         "tasks.delete",
+        "reminders.create",
         "calendar.event.create",
         "calendar.event.move",
     }
 )
+
+
+class _CreateReminderArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    title: str = Field(min_length=1, max_length=200)
+    scheduled_for: str = Field(min_length=1, max_length=64)
+    timezone: str = Field(min_length=1, max_length=128)
+    recurrence: str = Field(default="once", pattern=r"^(once|daily)$")
+    message: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("scheduled_for")
+    @classmethod
+    def _check_tz(cls, value: str) -> str:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            raise ValueError("scheduled_for must include timezone offset")
+        return value
 
 
 def _iso_utc(value: datetime) -> str:
@@ -128,6 +150,113 @@ def _fail_invalid_args(
             reason="invalid_arguments",
             next_step="edit_proposal",
             message="Action arguments failed host validation. No change was made.",
+        ),
+        now=now,
+    )
+
+
+def _execute_reminder_tool(
+    conn: Connection,
+    *,
+    op: OperationRecord,
+    raw_args: dict[str, Any],
+    tenant_id: str,
+    user_id: str,
+    stamp: str,
+    now: datetime,
+) -> ActionReceipt:
+    """Create and read back one reminder inside the single host transaction."""
+    try:
+        args = _CreateReminderArgs.model_validate(raw_args)
+        scheduled_dt = datetime.fromisoformat(args.scheduled_for)
+        recurrence = "daily" if args.recurrence == "daily" else "once"
+        creation = create_reminder_conn(
+            conn,
+            tenant_id=op.tenant_id,
+            user_id=op.user_id,
+            account_id=op.account_id,
+            agent_id=op.agent_id,
+            title=args.title,
+            message=args.message or args.title,
+            timezone=args.timezone,
+            scheduled_for=scheduled_dt,
+            recurrence=recurrence,
+            channel="apprise",
+            source_operation_id=op.operation_id,
+            now=now,
+        )
+    except ReminderConflictError as error:
+        conn.execute(
+            update(operations)
+            .where(operations.c.operation_id == op.operation_id)
+            .values(state="failed", updated_at=stamp)
+        )
+        return record_receipt_conn(
+            conn,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            now=now,
+            receipt=ActionReceipt(
+                operation_id=op.operation_id,
+                state="conflict",
+                reason="reminder_conflict",
+                next_step="edit_proposal",
+                message=error.message,
+            ),
+        )
+    except ValidationError, ValueError:
+        return _fail_invalid_args(
+            conn, op=op, tenant_id=tenant_id, user_id=user_id, stamp=stamp, now=now
+        )
+    created = creation.record
+    prior_status = conn.execute(
+        select(reminder_occurrences.c.state)
+        .where(
+            reminder_occurrences.c.reminder_id == created.reminder_id,
+            reminder_occurrences.c.schedule_revision == created.revision,
+        )
+        .order_by(reminder_occurrences.c.intended_for.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    duplicate_label = (
+        "Already scheduled"
+        if created.state != "paused" and prior_status in {"scheduled", "claimed", "dispatching"}
+        else "Reminder already exists"
+    )
+    stored_time = (
+        datetime.fromisoformat(created.scheduled_for)
+        .astimezone(ZoneInfo(created.timezone))
+        .strftime("%Y-%m-%d %H:%M")
+    )
+    conn.execute(
+        update(operations)
+        .where(operations.c.operation_id == op.operation_id)
+        .values(state="verified", updated_at=stamp)
+    )
+    return record_receipt_conn(
+        conn,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        receipt=ActionReceipt(
+            operation_id=op.operation_id,
+            state="verified",
+            reason="reminder_created" if creation.created else "reminder_already_exists",
+            next_step="none",
+            evidence_type="read_back",
+            target=created.reminder_id,
+            resource_version=str(created.revision),
+            message=(
+                (
+                    f"Reminder saved: '{created.title}' at {created.local_time}. "
+                    "Delivery requires notifications to be configured and the server running."
+                )
+                if creation.created
+                else (
+                    f"{duplicate_label}: '{created.title}' for {stored_time} ({created.timezone}) "
+                    f"({created.state}; delivery: {prior_status or 'unknown'}). "
+                    "No duplicate created or notification resent."
+                )
+            ),
         ),
         now=now,
     )
@@ -278,7 +407,7 @@ def _execute_task_tool(
                 resource_version=f"v{deleted.version}",
                 message=f"Deleted task '{deleted.title}'.",
             )
-    except (ValidationError, ValueError):
+    except ValidationError, ValueError:
         return _fail_invalid_args(
             conn, op=op, tenant_id=tenant_id, user_id=user_id, stamp=stamp, now=now
         )
@@ -288,9 +417,7 @@ def _execute_task_tool(
         .where(operations.c.operation_id == op.operation_id)
         .values(state="verified", updated_at=stamp)
     )
-    return record_receipt_conn(
-        conn, tenant_id=tenant_id, user_id=user_id, receipt=receipt, now=now
-    )
+    return record_receipt_conn(conn, tenant_id=tenant_id, user_id=user_id, receipt=receipt, now=now)
 
 
 def _execute_calendar_tool(
@@ -342,7 +469,7 @@ def execute_operation(
     """Validate, claim once, execute through one path, and verify by read-back."""
     stamp = _iso_utc(now)
     claimed_op: OperationRecord | None = None
-    with engine.begin() as conn:
+    with write_transaction(engine) as conn:
         op = get_operation_conn(
             conn, tenant_id=tenant_id, user_id=user_id, operation_id=operation_id
         )
@@ -509,7 +636,7 @@ def execute_operation(
             raw_args = json.loads(op.canonical_args_json)
             if not isinstance(raw_args, dict):
                 raise ValueError("canonical_args_json must be an object")
-        except (ValueError, json.JSONDecodeError):
+        except ValueError, json.JSONDecodeError:
             return _fail_invalid_args(
                 conn, op=op, tenant_id=tenant_id, user_id=user_id, stamp=stamp, now=now
             )
@@ -525,12 +652,23 @@ def execute_operation(
                 now=now,
             )
 
+        if op.tool_name == "reminders.create":
+            return _execute_reminder_tool(
+                conn,
+                op=op,
+                raw_args=raw_args,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                stamp=stamp,
+                now=now,
+            )
+
         claimed_op = op
 
     # Keep SQLite locks out of external/remote calendar provider calls!
     try:
         cal_receipt = _execute_calendar_tool(claimed_op, raw_args, calendar)
-    except (ValidationError, ValueError):
+    except ValidationError, ValueError:
         cal_receipt = ActionReceipt(
             operation_id=claimed_op.operation_id,
             state="failed",

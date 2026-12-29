@@ -333,21 +333,20 @@ def _handle_serve(args: argparse.Namespace) -> int:
     )
     token = env_token or secrets.token_urlsafe(24)
 
-    is_new_db = not (args.data_dir / "host.db").exists()
     host_db, checkpoints_db = _prepare_local_storage(args.data_dir)
     engine = create_host_engine(host_db)
     context = build_local_context()
     try:
-        if is_new_db:
-            with engine.begin() as conn:
-                seed_local_task_policy(
-                    conn,
-                    tenant_id=context.tenant_id,
-                    user_id=context.user_id,
-                    agent_id=context.agent_id,
-                    account_id=context.account_id,
-                    now=datetime.now(UTC),
-                )
+        # Insert missing defaults after upgrades; never overwrite saved choices.
+        with engine.begin() as conn:
+            seed_local_task_policy(
+                conn,
+                tenant_id=context.tenant_id,
+                user_id=context.user_id,
+                agent_id=context.agent_id,
+                account_id=context.account_id,
+                now=datetime.now(UTC),
+            )
         sessions = SessionStore(
             access_tokens={
                 token: AuthenticatedPrincipal(
@@ -415,7 +414,41 @@ def _handle_serve(args: argparse.Namespace) -> int:
         active_model_label = (
             f"Google Gemini ({model_name})" if selected_model is not None else "scripted (offline)"
         )
-        notifications_configured = bool(os.environ.get("APPRISE_URL", "").strip())
+        from agent_platform.adapters.notifications.apprise_adapter import (
+            AppriseNotificationProvider,
+        )
+        from agent_platform.host.permissions.policy import seed_notification_policy
+        from agent_platform.host.scheduler.service import NotificationOwner, ReminderDeliveryService
+
+        # A configured local destination is the owner's opt-in to reminder delivery.
+        # It is never reused for another authenticated user or agent.
+        notifier = AppriseNotificationProvider(
+            url=os.environ.get("APPRISE_URL", "").strip() or None
+        )
+        notification_status = notifier.configuration_status()
+        notification_service = None
+        if notification_status == "configured":
+            with engine.begin() as conn:
+                seed_notification_policy(
+                    conn,
+                    tenant_id=context.tenant_id,
+                    user_id=context.user_id,
+                    account_id=context.account_id,
+                    agent_id=context.agent_id,
+                    now=datetime.now(UTC),
+                )
+            notification_service = ReminderDeliveryService(
+                engine=engine,
+                scheduler_path=args.data_dir / "scheduler.db",
+                owner=NotificationOwner(
+                    context.tenant_id,
+                    context.user_id,
+                    context.account_id,
+                    context.agent_id,
+                ),
+                notifier=notifier,
+            )
+        print(f"Notifications: {notification_status}", flush=True)
         configured_providers = tuple(
             name
             for name, env_var in (
@@ -450,7 +483,7 @@ def _handle_serve(args: argparse.Namespace) -> int:
             privacy_policy=privacy_policy,
             model_name=active_model_label,
             memory_mode=memory_mode if memory_mode == "mem0" else "fake",
-            notifications_configured=notifications_configured,
+            notification_service=notification_service,
             configured_providers=configured_providers,
             google_connections=google_connections,
         )

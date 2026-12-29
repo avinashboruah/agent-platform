@@ -10,17 +10,22 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.date import DateTrigger
-from sqlalchemy import Engine, and_, select, update
+from sqlalchemy import Engine, select, update
 
-from agent_platform.host.storage.schema import reminders
+from agent_platform.host.storage.schema import reminder_occurrences, reminders
 
 
-def noop_trigger_target(reminder_id: str, revision: int) -> tuple[str, int]:
-    """Trusted top-level callback storing only opaque IDs (no secrets or user payloads)."""
+def reminder_trigger_target(reminder_id: str, revision: int) -> tuple[str, int]:
+    """Emit a wake event; the running host's injected listener owns actual delivery."""
     return reminder_id, revision
+
+
+def reconciliation_trigger_target() -> None:
+    """Emit a wake event for newly committed schedules and expired pre-send claims."""
 
 
 def open_paused_scheduler(scheduler_db_path: Path) -> BackgroundScheduler:
@@ -38,6 +43,7 @@ def open_paused_scheduler(scheduler_db_path: Path) -> BackgroundScheduler:
     jobstore = SQLAlchemyJobStore(url=f"sqlite:///{resolved}")
     scheduler = BackgroundScheduler(
         jobstores={"default": jobstore},
+        executors={"default": ThreadPoolExecutor(1)},
         job_defaults={"coalesce": True, "max_instances": 1},
     )
     # Start paused so reconciliation & stale-trigger cleanup run before any misfire fires.
@@ -51,29 +57,62 @@ def rebuild_triggers_from_host(
     *,
     tenant_id: str,
     user_id: str,
+    account_id: str | None = None,
+    agent_id: str | None = None,
+    channel: str | None = None,
 ) -> int:
     """Rebuild/remove APScheduler triggers from authoritative `host.db` schedules."""
     synced = 0
     with engine.begin() as conn:
-        rows = conn.execute(
-            select(reminders).where(
-                and_(reminders.c.tenant_id == tenant_id, reminders.c.user_id == user_id)
-            )
-        ).all()
+        filters = [reminders.c.tenant_id == tenant_id, reminders.c.user_id == user_id]
+        if account_id is not None:
+            filters.append(reminders.c.account_id == account_id)
+        if agent_id is not None:
+            filters.append(reminders.c.agent_id == agent_id)
+        if channel is not None:
+            filters.append(reminders.c.channel == channel)
+        rows = conn.execute(select(reminders).where(*filters)).all()
         active_ids: set[str] = set()
         for row in rows:
             m = row._mapping
             job_id = f"rem:{m['reminder_id']}"
-            if m["state"] in {"active", "snoozed"}:
-                active_ids.add(job_id)
-                run_at = datetime.fromisoformat(m["scheduled_for"])
-                scheduler.add_job(
-                    noop_trigger_target,
-                    trigger=DateTrigger(run_date=run_at),
-                    args=[m["reminder_id"], m["revision"]],
-                    id=job_id,
-                    replace_existing=True,
+            pending = conn.execute(
+                select(
+                    reminder_occurrences.c.intended_for,
+                    reminder_occurrences.c.state,
+                    reminder_occurrences.c.lease_expires_at,
                 )
+                .where(
+                    reminder_occurrences.c.reminder_id == m["reminder_id"],
+                    reminder_occurrences.c.schedule_revision == m["revision"],
+                    reminder_occurrences.c.state.in_(["scheduled", "claimed"]),
+                    reminder_occurrences.c.skipped == 0,
+                )
+                .order_by(reminder_occurrences.c.intended_for)
+                .limit(1)
+            ).first()
+            if m["state"] in {"active", "snoozed"} and pending is not None:
+                active_ids.add(job_id)
+                intended_for, state, lease_expires = pending
+                wake_at = (
+                    max(intended_for, lease_expires)
+                    if state == "claimed" and lease_expires
+                    else intended_for
+                )
+                run_at = datetime.fromisoformat(wake_at)
+                existing = scheduler.get_job(job_id)
+                if (
+                    existing is None
+                    or existing.args != (m["reminder_id"], m["revision"])
+                    or (existing.next_run_time != run_at)
+                ):
+                    scheduler.add_job(
+                        reminder_trigger_target,
+                        trigger=DateTrigger(run_date=run_at),
+                        args=[m["reminder_id"], m["revision"]],
+                        id=job_id,
+                        replace_existing=True,
+                    )
             elif scheduler.get_job(job_id) is not None:
                 scheduler.remove_job(job_id)
             if m["trigger_sync_pending"] == 1:

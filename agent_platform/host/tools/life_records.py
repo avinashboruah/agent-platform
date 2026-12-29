@@ -7,9 +7,10 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import Engine, and_, insert, select
+from sqlalchemy import Connection, Engine, and_, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from agent_platform.host.errors import NotFoundError, RecordConflictError
 from agent_platform.host.storage.schema import goals, habit_checkins, routines
 from agent_platform.host.tools.tasks import TaskRecord
 
@@ -111,6 +112,124 @@ def _row_to_checkin(row: Any) -> HabitCheckinRecord:
     )
 
 
+def save_goal_conn(
+    conn: Connection,
+    *,
+    tenant_id: str,
+    user_id: str,
+    account_id: str,
+    title: str,
+    target_date: str | None,
+    now: datetime,
+    goal_id: str | None = None,
+    expected_version: int | None = None,
+) -> GoalRecord:
+    """Create or edit an owned goal inside the caller's atomic transaction."""
+    stamp = now.astimezone(UTC).isoformat()
+    if goal_id is None:
+        goal_id = f"goal_{uuid4().hex}"
+        conn.execute(
+            insert(goals).values(
+                goal_id=goal_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                account_id=account_id,
+                title=title.strip(),
+                target_date=target_date,
+                status="active",
+                version=1,
+                created_at=stamp,
+                updated_at=stamp,
+            )
+        )
+    else:
+        owned = conn.execute(
+            select(goals).where(
+                goals.c.goal_id == goal_id,
+                goals.c.tenant_id == tenant_id,
+                goals.c.user_id == user_id,
+                goals.c.account_id == account_id,
+            )
+        ).first()
+        if owned is None:
+            raise NotFoundError("Goal not found for this account.")
+        if expected_version is None or owned._mapping["version"] != expected_version:
+            raise RecordConflictError("A goal changed elsewhere. Reload the profile before saving.")
+        if (owned._mapping["title"], owned._mapping["target_date"]) != (title.strip(), target_date):
+            conn.execute(
+                update(goals)
+                .where(goals.c.goal_id == goal_id)
+                .values(
+                    title=title.strip(),
+                    target_date=target_date,
+                    version=expected_version + 1,
+                    updated_at=stamp,
+                )
+            )
+    return _row_to_goal(conn.execute(select(goals).where(goals.c.goal_id == goal_id)).one())
+
+
+def save_routine_conn(
+    conn: Connection,
+    *,
+    tenant_id: str,
+    user_id: str,
+    account_id: str,
+    title: str,
+    cadence: str,
+    now: datetime,
+    routine_id: str | None = None,
+    expected_version: int | None = None,
+) -> RoutineRecord:
+    """Create or edit an owned routine without changing check-ins or scheduling effects."""
+    stamp = now.astimezone(UTC).isoformat()
+    if routine_id is None:
+        routine_id = f"rtn_{uuid4().hex}"
+        conn.execute(
+            insert(routines).values(
+                routine_id=routine_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                account_id=account_id,
+                title=title.strip(),
+                cadence=cadence.strip(),
+                status="active",
+                version=1,
+                created_at=stamp,
+                updated_at=stamp,
+            )
+        )
+    else:
+        owned = conn.execute(
+            select(routines).where(
+                routines.c.routine_id == routine_id,
+                routines.c.tenant_id == tenant_id,
+                routines.c.user_id == user_id,
+                routines.c.account_id == account_id,
+            )
+        ).first()
+        if owned is None:
+            raise NotFoundError("Routine not found for this account.")
+        if expected_version is None or owned._mapping["version"] != expected_version:
+            raise RecordConflictError(
+                "A routine changed elsewhere. Reload the profile before saving."
+            )
+        if (owned._mapping["title"], owned._mapping["cadence"]) != (title.strip(), cadence.strip()):
+            conn.execute(
+                update(routines)
+                .where(routines.c.routine_id == routine_id)
+                .values(
+                    title=title.strip(),
+                    cadence=cadence.strip(),
+                    version=expected_version + 1,
+                    updated_at=stamp,
+                )
+            )
+    return _row_to_routine(
+        conn.execute(select(routines).where(routines.c.routine_id == routine_id)).one()
+    )
+
+
 def create_goal(
     engine: Engine,
     *,
@@ -122,25 +241,16 @@ def create_goal(
     target_date: str | None = None,
 ) -> GoalRecord:
     """Create a minimal owner-scoped goal record."""
-    stamp = now.astimezone(UTC).isoformat()
-    goal_id = f"goal_{uuid4().hex}"
     with engine.begin() as conn:
-        conn.execute(
-            insert(goals).values(
-                goal_id=goal_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                account_id=account_id,
-                title=title.strip(),
-                status="active",
-                target_date=target_date,
-                version=1,
-                created_at=stamp,
-                updated_at=stamp,
-            )
+        return save_goal_conn(
+            conn,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            account_id=account_id,
+            title=title,
+            target_date=target_date,
+            now=now,
         )
-        row = conn.execute(select(goals).where(goals.c.goal_id == goal_id)).one()
-        return _row_to_goal(row)
 
 
 def list_goals(engine: Engine, *, tenant_id: str, user_id: str) -> list[GoalRecord]:
@@ -165,25 +275,16 @@ def create_routine(
     now: datetime,
 ) -> RoutineRecord:
     """Create a minimal owner-scoped routine record."""
-    stamp = now.astimezone(UTC).isoformat()
-    routine_id = f"rtn_{uuid4().hex}"
     with engine.begin() as conn:
-        conn.execute(
-            insert(routines).values(
-                routine_id=routine_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                account_id=account_id,
-                title=title.strip(),
-                cadence=cadence.strip(),
-                status="active",
-                version=1,
-                created_at=stamp,
-                updated_at=stamp,
-            )
+        return save_routine_conn(
+            conn,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            account_id=account_id,
+            title=title,
+            cadence=cadence,
+            now=now,
         )
-        row = conn.execute(select(routines).where(routines.c.routine_id == routine_id)).one()
-        return _row_to_routine(row)
 
 
 def list_routines(engine: Engine, *, tenant_id: str, user_id: str) -> list[RoutineRecord]:
@@ -267,9 +368,7 @@ def list_habit_checkins(
     if routine_id is not None:
         conditions.append(habit_checkins.c.routine_id == routine_id)
     stmt = (
-        select(habit_checkins)
-        .where(and_(*conditions))
-        .order_by(habit_checkins.c.local_date.asc())
+        select(habit_checkins).where(and_(*conditions)).order_by(habit_checkins.c.local_date.asc())
     )
     with engine.connect() as conn:
         return [_row_to_checkin(row) for row in conn.execute(stmt).all()]

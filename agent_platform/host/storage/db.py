@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, create_engine, event
 
 _ALEMBIC_DIR = Path(__file__).parent / "alembic"
@@ -50,7 +51,20 @@ def upgrade_schema(db_path: Path) -> None:
     """Apply all Alembic migrations to `host.db`."""
     resolved = db_path.resolve()
     resolved.parent.mkdir(parents=True, exist_ok=True)
-    command.upgrade(_build_alembic_config(resolved), "head")
+    config = _build_alembic_config(resolved)
+    if resolved.exists() and resolved.stat().st_size:
+        with sqlite3.connect(resolved) as source:
+            try:
+                current = source.execute("SELECT version_num FROM alembic_version").fetchone()
+            except sqlite3.OperationalError:
+                current = None
+        target = ScriptDirectory.from_config(config).get_current_head()
+        if current is None or current[0] != target:
+            backup_database(
+                resolved,
+                resolved.parent / "backups" / f"pre-upgrade-{uuid4().hex}.db",
+            )
+    command.upgrade(config, "head")
     if resolved.exists():
         os.chmod(resolved, 0o600)
 
