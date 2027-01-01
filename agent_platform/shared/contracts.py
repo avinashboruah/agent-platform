@@ -115,6 +115,7 @@ class ClientInput(_ContractModel):
     request_key: str = Field(min_length=1, max_length=128)
     timezone: str
     mode: RequestMode = "preview"
+    conversation_id: str | None = Field(default=None, max_length=128)
 
     @field_validator("text")
     @classmethod
@@ -125,6 +126,13 @@ class ClientInput(_ContractModel):
     @classmethod
     def _check_request_key(cls, value: str) -> str:
         return _require_safe_id(value, "request_key")
+
+    @field_validator("conversation_id")
+    @classmethod
+    def _check_conversation_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _require_safe_id(value, "conversation_id")
 
     @field_validator("timezone")
     @classmethod

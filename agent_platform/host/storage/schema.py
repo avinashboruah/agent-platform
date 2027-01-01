@@ -20,6 +20,17 @@ from sqlalchemy import (
 
 metadata = MetaData()
 
+personality_settings = Table(
+    "personality_settings",
+    metadata,
+    Column("tenant_id", String(128), primary_key=True),
+    Column("user_id", String(128), primary_key=True),
+    Column("agent_id", String(128), primary_key=True),
+    Column("preset_id", String(64), nullable=False),
+    Column("tone", String(32), nullable=False),
+    Column("updated_at", String(64), nullable=False),
+)
+
 user_profiles = Table(
     "user_profiles",
     metadata,
@@ -301,6 +312,7 @@ reminders = Table(
     Column("trigger_sync_pending", Integer, nullable=False, server_default="1"),
     Column("created_at", String(64), nullable=False),
     Column("updated_at", String(64), nullable=False),
+    Column("archived_at", String(64), nullable=True),
     CheckConstraint("kind IN ('reminder', 'checkin')", name="ck_reminders_kind"),
     CheckConstraint("recurrence IN ('once', 'daily')", name="ck_reminders_recurrence"),
     CheckConstraint(
@@ -446,6 +458,16 @@ workspace_services = Table(
     Column("last_error", Text(), nullable=True),
 )
 
+skill_packages = Table(
+    "skill_packages",
+    metadata,
+    Column("skill_id", String(128), primary_key=True),
+    Column("manifest_json", Text, nullable=False),
+    Column("capabilities_json", Text, nullable=False),
+    Column("guidance_text", Text, nullable=False),
+    Column("package_sha256", String(64), nullable=False),
+)
+
 user_skills = Table(
     "user_skills",
     metadata,
@@ -455,4 +477,89 @@ user_skills = Table(
     Column("skill_id", String(64), primary_key=True),
     Column("enabled", Boolean(), nullable=False),
     Column("updated_at", String(64), nullable=False),
+)
+
+conversation_settings = Table(
+    "conversation_settings",
+    metadata,
+    Column("tenant_id", String(128), primary_key=True),
+    Column("user_id", String(128), primary_key=True),
+    Column("account_id", String(128), primary_key=True),
+    Column("persistence_enabled", Boolean(), nullable=False, server_default="1"),
+    Column("updated_at", String(64), nullable=False),
+)
+
+conversations = Table(
+    "conversations",
+    metadata,
+    Column("conversation_id", String(128), primary_key=True),
+    Column("tenant_id", String(128), nullable=False),
+    Column("user_id", String(128), nullable=False),
+    Column("account_id", String(128), nullable=False),
+    Column("agent_id", String(128), nullable=False),
+    Column("title", String(200), nullable=False),
+    Column("revision", Integer, nullable=False, server_default="1"),
+    Column("next_sequence", Integer, nullable=False, server_default="1"),
+    Column("active_claim_id", String(128), nullable=True),
+    Column("active_claim_expires_at", String(64), nullable=True),
+    Column("deleted_at", String(64), nullable=True),
+    Column("created_at", String(64), nullable=False),
+    Column("last_activity_at", String(64), nullable=False),
+    Column("updated_at", String(64), nullable=False),
+    CheckConstraint("revision >= 1", name="ck_conversations_revision"),
+    CheckConstraint("next_sequence >= 1", name="ck_conversations_next_seq"),
+    Index(
+        "ix_conversations_owner_activity",
+        "tenant_id",
+        "user_id",
+        "account_id",
+        "agent_id",
+        "deleted_at",
+        "last_activity_at",
+    ),
+)
+
+conversation_turns = Table(
+    "conversation_turns",
+    metadata,
+    Column("turn_id", String(128), primary_key=True),
+    Column(
+        "conversation_id",
+        String(128),
+        ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("tenant_id", String(128), nullable=False),
+    Column("user_id", String(128), nullable=False),
+    Column("account_id", String(128), nullable=False),
+    Column("agent_id", String(128), nullable=False),
+    Column("request_key", String(128), nullable=False),
+    Column("request_id", String(128), nullable=False),
+    Column("sequence", Integer, nullable=False),
+    Column("mode", String(16), nullable=False),
+    Column("source", String(32), nullable=False),
+    Column("privacy_policy", String(32), nullable=False),
+    Column("user_text", Text, nullable=False),
+    Column("assistant_reply", Text, nullable=True),
+    Column("calendar_read_json", Text, nullable=True),
+    Column("used_external_tools", Boolean, nullable=False, server_default="0"),
+    Column("status", String(32), nullable=False),
+    Column("used_skill", String(128), nullable=True),
+    Column("operation_ids_json", Text, nullable=False, server_default="[]"),
+    Column("suggested_tasks_json", Text, nullable=False, server_default="[]"),
+    Column("suggested_reminders_json", Text, nullable=False, server_default="[]"),
+    Column("approval_id", String(128), nullable=True),
+    Column("approval_revision", Integer, nullable=True),
+    Column("input_hash", String(64), nullable=False),
+    Column("created_at", String(64), nullable=False),
+    Column("updated_at", String(64), nullable=False),
+    CheckConstraint("sequence >= 1", name="ck_conv_turns_seq"),
+    CheckConstraint("mode IN ('preview', 'execute')", name="ck_conv_turns_mode"),
+    CheckConstraint(
+        "status IN ('processing', 'completed', 'awaiting_approval', 'failed', 'unknown')",
+        name="ck_conv_turns_status",
+    ),
+    UniqueConstraint("conversation_id", "sequence", name="uq_conv_turn_seq"),
+    UniqueConstraint("tenant_id", "user_id", "request_key", name="uq_conv_turn_req_key"),
+    Index("ix_conv_turns_conv_seq", "conversation_id", "sequence"),
 )

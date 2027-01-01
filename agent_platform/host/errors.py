@@ -13,6 +13,10 @@ class HostError(Exception):
         self.message = message
 
 
+class PlanningBudgetError(HostError):
+    code = "planning_budget_exceeded"
+
+
 class InvalidActionError(HostError):
     code = "invalid_action"
 
