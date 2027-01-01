@@ -49,6 +49,8 @@ reference/
 /coverage.xml
 /junit.xml
 /test-results/
+/frontend/test-results/
+/frontend/playwright-report/
 
 # Local agent configuration and credentials
 /.aws/
