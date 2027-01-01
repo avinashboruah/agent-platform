@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 from collections.abc import Mapping
@@ -166,6 +167,25 @@ class SkillManager:
     def __init__(self, *, allowlist: Mapping[str, TrustEntry]) -> None:
         self._allowlist = dict(allowlist)
         self._installed: dict[str, InstalledSkill] = {}
+
+    @classmethod
+    def from_environment(cls) -> SkillManager:
+        """Load administrator-pinned packages; clients cannot grant their own trust."""
+        raw = os.environ.get("AGENT_PLATFORM_SKILL_ALLOWLIST_JSON", "[]")
+        try:
+            if len(raw) > 64_000:
+                raise ValueError
+            values = json.loads(raw)
+            if not isinstance(values, list) or len(values) > 100:
+                raise ValueError
+            entries = [TrustEntry.model_validate(item) for item in values]
+            if len({entry.skill_id for entry in entries}) != len(entries):
+                raise ValueError
+        except ValueError, TypeError:
+            raise SkillValidationError(
+                "Invalid administrator skill allowlist configuration."
+            ) from None
+        return cls(allowlist={entry.skill_id: entry for entry in entries})
 
     def install(self, package_dir: Path, *, host_name: str = "agent-platform") -> InstalledSkill:
         """Validate structure, schema, compatibility, and pinned trust digest."""

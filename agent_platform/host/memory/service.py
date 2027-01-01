@@ -10,9 +10,12 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import wraps
 from pathlib import Path
+from threading import RLock
 from typing import Literal, Protocol
 from uuid import uuid4
 
@@ -89,6 +92,15 @@ class MemoryBackendError(RuntimeError):
 class MemoryBackend(Protocol):
     """Replaceable storage backend contract (implemented by fake now, Mem0 OSS in live runs)."""
 
+    mode: str
+    requires_cloud: bool
+
+    def bind_records(self, records: Iterable[StoredMemory]) -> None:
+        """Bind authoritative host metadata without performing external I/O."""
+        ...
+
+    def close(self) -> None: ...
+
     def put(self, record: StoredMemory, *, infer: bool = False) -> None:
         """Persist confirmed wording without a second LLM extraction pass when `infer=False`."""
         ...
@@ -102,6 +114,8 @@ class MemoryBackend(Protocol):
         *,
         allowed_ids: frozenset[str],
         query: str,
+        tenant_id: str,
+        user_id: str,
     ) -> list[StoredMemory]:
         """Search strictly within host-approved `allowed_ids`."""
         ...
@@ -118,6 +132,15 @@ class FakeMemoryBackend:
         self._records: dict[str, StoredMemory] = {}
         self.infer_calls: int = 0
         self.available: bool = True
+
+    mode = "fake"
+    requires_cloud = False
+
+    def bind_records(self, records: Iterable[StoredMemory]) -> None:
+        self._records = {rec.record_id: rec for rec in records}
+
+    def close(self) -> None:
+        pass
 
     def _check_available(self) -> None:
         if not self.available:
@@ -142,13 +165,15 @@ class FakeMemoryBackend:
         *,
         allowed_ids: frozenset[str],
         query: str,
+        tenant_id: str,
+        user_id: str,
     ) -> list[StoredMemory]:
         self._check_available()
         terms = [t for t in query.lower().split() if t]
         matches: list[StoredMemory] = []
         for rec_id in allowed_ids:
             rec = self._records.get(rec_id)
-            if rec is None:
+            if rec is None or rec.tenant_id != tenant_id or rec.user_id != user_id:
                 continue
             haystack = rec.text.lower()
             if not terms or any(term in haystack for term in terms):
@@ -206,6 +231,15 @@ class DeletionJournal:
         self._write(current)
 
 
+def _serialized[Result](method: Callable[..., Result]) -> Callable[..., Result]:
+    @wraps(method)
+    def guarded(self: HostMemoryService, *args, **kwargs) -> Result:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return guarded
+
+
 class HostMemoryService:
     """Enforces consent, scope filtering, owner locks, revisions, deletion, and recovery."""
 
@@ -216,6 +250,7 @@ class HostMemoryService:
         journal: DeletionJournal,
         engine: Engine | None = None,
     ) -> None:
+        self._lock = RLock()
         self._backend = backend
         self._journal = journal
         self._engine = engine
@@ -225,6 +260,19 @@ class HostMemoryService:
         self._cache: dict[tuple[str, str, str, str], tuple[StoredMemory, ...]] = {}
         if self._engine is not None:
             self._load_from_db()
+            self._backend.bind_records(self._meta.values())
+
+    @property
+    def mode(self) -> str:
+        return getattr(self._backend, "mode", "unknown")
+
+    @_serialized
+    def close(self) -> None:
+        self._backend.close()
+
+    def require_privacy(self, privacy_policy: str) -> None:
+        if self._backend.requires_cloud and privacy_policy != "cloud_allowed":
+            raise PermissionDeniedError("Cloud memory is blocked by local-only privacy settings.")
 
     def _load_from_db(self) -> None:
         assert self._engine is not None
@@ -345,6 +393,7 @@ class HostMemoryService:
             return False
         return rec.owner_agent_id == agent_id or agent_id in rec.shared_with_agents
 
+    @_serialized
     def propose(
         self,
         *,
@@ -378,6 +427,7 @@ class HostMemoryService:
         self._persist_suggestion(suggestion, created_at=_iso_utc(now))
         return suggestion
 
+    @_serialized
     def confirm(
         self,
         *,
@@ -386,13 +436,17 @@ class HostMemoryService:
         suggestion_id: str,
         now: datetime,
         owner_locked: bool = False,
+        privacy_policy: str = "local_only",
     ) -> StoredMemory:
         """Confirm exact wording with `infer=False` (no second LLM extraction pass)."""
+        self.require_privacy(privacy_policy)
         sug = self._pending.get(suggestion_id)
         if sug is None or sug.tenant_id != tenant_id or sug.user_id != user_id:
             raise NotFoundError("Pending memory suggestion not found.")
         if sug.status != "pending":
             raise ApprovalConflictError("Suggestion was already resolved.")
+        if datetime.fromisoformat(sug.expires_at) <= now:
+            raise ApprovalConflictError("Memory suggestion expired. Create a new suggestion.")
         stamp = _iso_utc(now)
         record = StoredMemory(
             record_id=f"mem_{uuid4().hex}",
@@ -426,6 +480,7 @@ class HostMemoryService:
         self._invalidate_caches()
         return record
 
+    @_serialized
     def revise(
         self,
         *,
@@ -436,8 +491,10 @@ class HostMemoryService:
         new_text: str,
         actor: Literal["user", "agent"],
         now: datetime,
+        privacy_policy: str = "local_only",
     ) -> StoredMemory:
         """Conditionally update a memory; enforce owner locks and reject stale revisions."""
+        self.require_privacy(privacy_policy)
         current = self._meta.get(record_id)
         if current is None or current.tenant_id != tenant_id or current.user_id != user_id:
             raise NotFoundError("Memory record not found.")
@@ -467,6 +524,7 @@ class HostMemoryService:
         self._invalidate_caches()
         return updated
 
+    @_serialized
     def grant_share(
         self,
         *,
@@ -475,8 +533,10 @@ class HostMemoryService:
         record_id: str,
         target_agent_id: str,
         now: datetime,
+        privacy_policy: str = "local_only",
     ) -> StoredMemory:
         """Explicitly share a confirmed memory with another agent owned by the same user."""
+        self.require_privacy(privacy_policy)
         cleaned_target = target_agent_id.strip()
         if not cleaned_target:
             raise ValueError("Target agent_id cannot be blank.")
@@ -502,6 +562,7 @@ class HostMemoryService:
         self._invalidate_caches()
         return updated
 
+    @_serialized
     def revoke_share(
         self,
         *,
@@ -510,8 +571,10 @@ class HostMemoryService:
         record_id: str,
         target_agent_id: str,
         now: datetime,
+        privacy_policy: str = "local_only",
     ) -> StoredMemory:
         """Revoke shared access immediately and purge cached results."""
+        self.require_privacy(privacy_policy)
         current = self._meta.get(record_id)
         if current is None or current.tenant_id != tenant_id or current.user_id != user_id:
             raise NotFoundError("Memory record not found.")
@@ -534,6 +597,7 @@ class HostMemoryService:
         self._invalidate_caches()
         return updated
 
+    @_serialized
     def forget(self, *, tenant_id: str, user_id: str, record_id: str) -> None:
         """Deny reads immediately, record content-free deletion marker, purge backend & caches."""
         current = self._meta.get(record_id)
@@ -545,6 +609,7 @@ class HostMemoryService:
         self._invalidate_caches()
         self._backend.delete(record_id)
 
+    @_serialized
     def recall(
         self,
         *,
@@ -552,8 +617,11 @@ class HostMemoryService:
         user_id: str,
         agent_id: str,
         query: str,
+        privacy_policy: str = "local_only",
     ) -> RecallOutcome:
         """Filter allowed IDs before search, recheck grants after, degrade cleanly on outage."""
+        if self._backend.requires_cloud and privacy_policy != "cloud_allowed":
+            return RecallOutcome(records=(), degraded=True, reason="blocked_by_privacy")
         if self._quarantined:
             return RecallOutcome(records=(), degraded=True, reason="memory_quarantined")
         try:
@@ -582,7 +650,9 @@ class HostMemoryService:
             return RecallOutcome(records=cached, degraded=False)
 
         try:
-            found = self._backend.list_allowed_ids(allowed_ids=allowed_ids, query=query)
+            found = self._backend.list_allowed_ids(
+                allowed_ids=allowed_ids, query=query, tenant_id=tenant_id, user_id=user_id
+            )
         except MemoryBackendError:
             return RecallOutcome(records=(), degraded=True, reason="memory_backend_unavailable")
 
@@ -597,6 +667,7 @@ class HostMemoryService:
         self._cache[cache_key] = verified
         return RecallOutcome(records=verified, degraded=False)
 
+    @_serialized
     def list_records(self, *, tenant_id: str, user_id: str) -> list[StoredMemory]:
         """List confirmed memories belonging strictly to `(tenant_id, user_id)`."""
         try:
@@ -615,6 +686,7 @@ class HostMemoryService:
             reverse=True,
         )
 
+    @_serialized
     def list_pending(self, *, tenant_id: str, user_id: str) -> list[PendingSuggestion]:
         """List unresolved memory suggestions owned by `(tenant_id, user_id)`."""
         return sorted(
@@ -626,6 +698,7 @@ class HostMemoryService:
             key=lambda s: s.expires_at,
         )
 
+    @_serialized
     def discard(self, *, tenant_id: str, user_id: str, suggestion_id: str) -> None:
         """Discard a pending suggestion without writing it to searchable memory."""
         sug = self._pending.get(suggestion_id)
@@ -647,11 +720,14 @@ class HostMemoryService:
         self._pending[suggestion_id] = discarded
         self._persist_suggestion(discarded)
 
+    @_serialized
     def restore_backup_and_reapply_deletions(
         self,
         snapshot: dict[str, StoredMemory],
+        privacy_policy: str = "local_only",
     ) -> int:
         """Restore a backup and purge any record present in the independent deletion journal."""
+        self.require_privacy(privacy_policy)
         try:
             deleted_ids = self._journal.load()
         except MemoryBackendError:

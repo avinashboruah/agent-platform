@@ -273,6 +273,13 @@ def _execute_task_tool(
     now: datetime,
 ) -> ActionReceipt:
     try:
+        if op.tool_name != "tasks.create":
+            task = get_task_by_id_conn(
+                conn, tenant_id=op.tenant_id, user_id=op.user_id,
+                task_id=str(raw_args.get("task_id", "")),
+            )
+            if task is None or task.account_id != op.account_id:
+                raise ValueError("Task is unavailable for this account.")
         if op.tool_name == "tasks.create":
             c_args = CreateTaskArgs.model_validate(raw_args)
             created = insert_task_conn(

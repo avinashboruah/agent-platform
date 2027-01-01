@@ -7,13 +7,12 @@ DB/provider dependencies; credentials and model/user content never enter jobs.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -22,6 +21,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import Engine, and_, or_, select, update
 
 from agent_platform.adapters.notifications.fake import NotificationProvider
+from agent_platform.host.scheduler.ownership import FileProcessLock, SchedulerLock
 from agent_platform.host.scheduler.reminders import schedule_next_daily_occurrence
 from agent_platform.host.scheduler.triggers import (
     open_paused_scheduler,
@@ -59,6 +59,7 @@ class ReminderDeliveryService:
         notifier: NotificationProvider,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         interval_seconds: float = 15,
+        ownership_lock: SchedulerLock | None = None,
     ) -> None:
         self.engine = engine
         self.scheduler_path = scheduler_path
@@ -68,7 +69,9 @@ class ReminderDeliveryService:
         self.interval_seconds = interval_seconds
         self.worker_id = f"notify_{uuid4().hex}"
         self.scheduler: BackgroundScheduler | None = None
-        self._file: BinaryIO | None = None
+        self._ownership_lock: SchedulerLock = ownership_lock or FileProcessLock(
+            self.scheduler_path.with_suffix(".lock")
+        )
         self._mutex = threading.RLock()
         self.running = False
         self.last_error: str | None = None
@@ -91,22 +94,9 @@ class ReminderDeliveryService:
 
     def start(self) -> None:
         """Lock before opening the job store; reconcile while paused, then resume."""
-        import fcntl
-
         if self.running:
             return
-        self.scheduler_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = self.scheduler_path.with_suffix(".lock")
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        self._file = os.fdopen(fd, "a+b")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            self._file.close()
-            self._file = None
-            raise RuntimeError(
-                "A notification scheduler is already running for this data directory."
-            ) from None
+        self._ownership_lock.acquire()
         try:
             self.scheduler = open_paused_scheduler(self.scheduler_path)
             # This store is rebuildable. Discard callbacks from previous worker versions.
@@ -139,9 +129,7 @@ class ReminderDeliveryService:
             self.scheduler = None
         # Also wait for an event listener already running on a completed job's thread.
         with self._mutex:
-            if self._file is not None:
-                self._file.close()
-                self._file = None
+            self._ownership_lock.release()
 
     def _on_wake(self, event: JobExecutionEvent) -> None:
         # APScheduler may invoke a completed callback on its scheduler thread

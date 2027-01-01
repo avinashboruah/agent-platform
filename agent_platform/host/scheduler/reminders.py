@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Engine, and_, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from agent_platform.host.errors import NotFoundError, ReminderConflictError
+from agent_platform.host.errors import HostError, NotFoundError, ReminderConflictError
 from agent_platform.host.scheduler.identity import (
     RESERVING_STATES,
     equivalent_settings,
@@ -27,6 +27,13 @@ ReminderKind = Literal["reminder", "checkin"]
 Recurrence = Literal["once", "daily"]
 
 _HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+REMINDER_ARCHIVE_AFTER = timedelta(hours=24)
+# Only quiet terminal states auto-archive; `failed`, `unknown`, `blocked`, and
+# `missed_summarized` stay visible until the user dismisses them.
+_AUTO_ARCHIVE_OCCURRENCE_STATES = frozenset({"accepted", "delivered", "skipped"})
+_DISMISSABLE_OCCURRENCE_STATES = frozenset(
+    {"accepted", "delivered", "failed", "unknown", "blocked", "skipped", "missed_summarized"}
+)
 
 
 def _iso_utc(value: datetime) -> str:
@@ -82,6 +89,7 @@ class ReminderRecord:
     trigger_sync_pending: bool
     source_operation_id: str | None = None
     duplicate_of: str | None = None
+    archived_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +122,7 @@ def _row_to_reminder(row: Any) -> ReminderRecord:
         trigger_sync_pending=bool(m["trigger_sync_pending"]),
         source_operation_id=m["source_operation_id"],
         duplicate_of=m["duplicate_of"],
+        archived_at=m["archived_at"],
     )
 
 
@@ -578,15 +587,146 @@ def is_coaching_paused(
     return bool(row[0]) if row is not None else False
 
 
-def list_reminders(engine: Engine, *, tenant_id: str, user_id: str) -> list[ReminderRecord]:
-    """List owner-scoped reminders."""
+def list_reminders(
+    engine: Engine,
+    *,
+    tenant_id: str,
+    user_id: str,
+    include_archived: bool = False,
+) -> list[ReminderRecord]:
+    """List owner-scoped reminders, hiding archived items by default."""
+    conditions = [reminders.c.tenant_id == tenant_id, reminders.c.user_id == user_id]
+    if not include_archived:
+        conditions.append(reminders.c.archived_at.is_(None))
     with engine.connect() as conn:
         rows = conn.execute(
-            select(reminders)
-            .where(and_(reminders.c.tenant_id == tenant_id, reminders.c.user_id == user_id))
-            .order_by(reminders.c.scheduled_for.asc())
+            select(reminders).where(and_(*conditions)).order_by(reminders.c.scheduled_for.asc())
         ).all()
         return [_row_to_reminder(r) for r in rows]
+
+
+def archive_finished_reminders(
+    engine: Engine,
+    *,
+    now: datetime,
+    tenant_id: str | None = None,
+    user_id: str | None = None,
+    after: timedelta = REMINDER_ARCHIVE_AFTER,
+) -> int:
+    """Non-destructively hide finished one-time reminders older than `after`.
+
+    Preserves `reminders` and `reminder_occurrences` rows for ADR-007 duplicate protection.
+    Keeps `failed`, `unknown`, `blocked`, and `missed_summarized` visible until dismissed.
+    """
+    cutoff = _iso_utc(now - after)
+    now_iso = _iso_utc(now)
+    conditions = [
+        reminders.c.archived_at.is_(None),
+        reminders.c.recurrence == "once",
+    ]
+    if tenant_id is not None:
+        conditions.append(reminders.c.tenant_id == tenant_id)
+    if user_id is not None:
+        conditions.append(reminders.c.user_id == user_id)
+
+    with write_transaction(engine) as conn:
+        rows = conn.execute(
+            select(
+                reminders.c.reminder_id,
+                reminders.c.revision,
+                reminders.c.state,
+                reminders.c.updated_at,
+            ).where(and_(*conditions))
+        ).all()
+        if not rows:
+            return 0
+        occ_rows = conn.execute(
+            select(
+                reminder_occurrences.c.reminder_id,
+                reminder_occurrences.c.schedule_revision,
+                reminder_occurrences.c.state,
+                reminder_occurrences.c.updated_at,
+            )
+            .where(reminder_occurrences.c.reminder_id.in_([r.reminder_id for r in rows]))
+            .order_by(reminder_occurrences.c.intended_for.desc())
+        ).all()
+        latest_occ: dict[tuple[str, int], tuple[str, str]] = {}
+        for rem_id, rev, state, upd in occ_rows:
+            latest_occ.setdefault((rem_id, rev), (state, upd))
+
+        to_archive: list[str] = []
+        for row in rows:
+            if row.state == "cancelled":
+                if row.updated_at <= cutoff:
+                    to_archive.append(row.reminder_id)
+                continue
+            occ = latest_occ.get((row.reminder_id, row.revision))
+            if occ is None:
+                continue
+            occ_state, occ_updated = occ
+            if occ_state in _AUTO_ARCHIVE_OCCURRENCE_STATES and occ_updated <= cutoff:
+                to_archive.append(row.reminder_id)
+
+        if not to_archive:
+            return 0
+        conn.execute(
+            update(reminders)
+            .where(reminders.c.reminder_id.in_(to_archive))
+            .values(archived_at=now_iso, updated_at=now_iso)
+        )
+        return len(to_archive)
+
+
+def dismiss_reminder(
+    engine: Engine,
+    *,
+    tenant_id: str,
+    user_id: str,
+    reminder_id: str,
+    now: datetime,
+) -> ReminderRecord:
+    """Manually hide a finished or alert-state reminder without deleting delivery evidence."""
+    now_iso = _iso_utc(now)
+    with write_transaction(engine) as conn:
+        row = conn.execute(
+            select(reminders).where(
+                reminders.c.reminder_id == reminder_id,
+                reminders.c.tenant_id == tenant_id,
+                reminders.c.user_id == user_id,
+            )
+        ).first()
+        if row is None:
+            raise NotFoundError("Reminder not found.")
+        if row.archived_at is not None:
+            return _row_to_reminder(row)
+        occ = conn.execute(
+            select(reminder_occurrences.c.state)
+            .where(
+                reminder_occurrences.c.reminder_id == reminder_id,
+                reminder_occurrences.c.tenant_id == tenant_id,
+                reminder_occurrences.c.user_id == user_id,
+                reminder_occurrences.c.schedule_revision == row.revision,
+            )
+            .order_by(reminder_occurrences.c.intended_for.desc())
+            .limit(1)
+        ).scalar()
+        is_cancelled = row.state == "cancelled"
+        is_dismissable_occ = row.recurrence == "once" and occ in _DISMISSABLE_OCCURRENCE_STATES
+        if not (is_cancelled or is_dismissable_occ):
+            raise HostError("Active reminders must be cancelled instead of dismissed.")
+        conn.execute(
+            update(reminders)
+            .where(
+                reminders.c.reminder_id == reminder_id,
+                reminders.c.tenant_id == tenant_id,
+                reminders.c.user_id == user_id,
+            )
+            .values(archived_at=now_iso, updated_at=now_iso)
+        )
+        updated = conn.execute(
+            select(reminders).where(reminders.c.reminder_id == reminder_id)
+        ).one()
+        return _row_to_reminder(updated)
 
 
 def get_reminder(

@@ -7,9 +7,8 @@ telemetry, and requires explicit cloud opt-in before calling cloud embedders.
 
 from __future__ import annotations
 
-import contextlib
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -92,12 +91,12 @@ def _default_mem0_factory(
 def _metadata_to_record(meta: dict[str, Any], text: str) -> StoredMemory | None:
     record_id = meta.get("host_record_id")
     tenant_id = meta.get("tenant_id")
-    user_id = meta.get("user_id")
+    user_id = meta.get("host_user_id") or meta.get("user_id")
     owner_agent_id = meta.get("owner_agent_id")
     revision = meta.get("revision")
     source = meta.get("source")
-    created_at = meta.get("created_at")
-    updated_at = meta.get("updated_at")
+    created_at = meta.get("host_created_at") or meta.get("created_at")
+    updated_at = meta.get("host_updated_at") or meta.get("updated_at")
     if not (
         isinstance(record_id, str)
         and isinstance(tenant_id, str)
@@ -163,6 +162,7 @@ class Mem0QdrantBackend:
         if embedder_provider == "gemini" and not resolved_key:
             raise MemoryBackendError("GOOGLE_API_KEY is required for Gemini embeddings.")
 
+        self.requires_cloud = embedder_provider == "gemini"
         self._data_dir = data_dir
         self._collection_name = collection_name
         self._embedder_provider = embedder_provider
@@ -174,6 +174,29 @@ class Mem0QdrantBackend:
         self._client: Any | None = None
         self._id_map: dict[str, str] = {}
         self._cache_records: dict[str, StoredMemory] = {}
+
+    mode = "mem0"
+
+    def bind_records(self, records: Iterable[StoredMemory]) -> None:
+        self._cache_records = {rec.record_id: rec for rec in records}
+
+    def close(self) -> None:
+        if self._client is None:
+            return
+        for name in ("vector_store", "_entity_store", "embedding_model", "llm"):
+            store = getattr(self._client, name, None)
+            client = getattr(store, "client", None)
+            if client is not None and hasattr(client, "close"):
+                client.close()
+        db = getattr(self._client, "db", None)
+        if db is not None and hasattr(db, "close"):
+            db.close()
+        self._client = None
+        self._id_map.clear()
+
+    @staticmethod
+    def _scope(tenant_id: str, user_id: str) -> dict[str, Any]:
+        return {"user_id": f"{tenant_id}:{user_id}", "tenant_id": tenant_id}
 
     def _ensure_client(self) -> Any:
         if self._client is None:
@@ -194,12 +217,21 @@ class Mem0QdrantBackend:
                 raise MemoryBackendError(f"Mem0/Qdrant unavailable: {detail}") from None
         return self._client
 
-    def _lookup_mem0_id(self, record_id: str) -> str | None:
+    def _lookup_mem0_id(self, record_id: str, record: StoredMemory | None = None) -> str | None:
         if record_id in self._id_map:
             return self._id_map[record_id]
+        record = record or self._cache_records.get(record_id)
+        if record is None:
+            return None
         client = self._ensure_client()
         try:
-            all_res = client.get_all(filters={"host_record_id": record_id}, top_k=5)
+            all_res = client.get_all(
+                filters={
+                    **self._scope(record.tenant_id, record.user_id),
+                    "host_record_id": record_id,
+                },
+                top_k=5,
+            )
         except Exception as exc:
             detail = _sanitize_error(str(exc), secret=self._api_key)
             raise MemoryBackendError(f"Mem0 lookup failed: {detail}") from None
@@ -213,39 +245,55 @@ class Mem0QdrantBackend:
     def put(self, record: StoredMemory, *, infer: bool = False) -> None:
         """Persist confirmed wording (defaults to `infer=False`, skipping LLM extraction)."""
         client = self._ensure_client()
-        # Replace previous revision cleanly so stale text is never returned from Qdrant.
-        existing_id = self._lookup_mem0_id(record.record_id)
-        if existing_id is not None:
-            with contextlib.suppress(Exception):
-                client.delete(existing_id)
-            self._id_map.pop(record.record_id, None)
-
+        existing_id = self._lookup_mem0_id(record.record_id, record)
         meta = {
             "host_record_id": record.record_id,
             "tenant_id": record.tenant_id,
+            "host_user_id": record.user_id,
             "user_id": record.user_id,
             "owner_agent_id": record.owner_agent_id,
             "shared_with_agents": sorted(record.shared_with_agents),
             "revision": record.revision,
             "source": record.source,
             "owner_locked": record.owner_locked,
-            "created_at": record.created_at,
-            "updated_at": record.updated_at,
+            "host_created_at": record.created_at,
+            "host_updated_at": record.updated_at,
         }
         try:
-            added = client.add(
-                [{"role": "user", "content": record.text}],
-                user_id=f"{record.tenant_id}:{record.user_id}",
-                agent_id=record.owner_agent_id,
-                metadata=meta,
-                infer=infer,
+            if existing_id is not None:
+                client.update(existing_id, text=record.text, metadata=meta)
+                mem0_id = existing_id
+            else:
+                added = client.add(
+                    [{"role": "user", "content": record.text}],
+                    user_id=f"{record.tenant_id}:{record.user_id}",
+                    agent_id=record.owner_agent_id,
+                    metadata=meta,
+                    infer=infer,
+                )
+                rows = added.get("results", []) if isinstance(added, dict) else []
+                if not rows or not isinstance(rows[0].get("id"), str):
+                    raise MemoryBackendError("Mem0 write returned no record identifier.")
+                mem0_id = rows[0]["id"]
+            raw = client.get(mem0_id)
+            stored = (
+                _metadata_to_record(raw.get("metadata", {}), raw.get("memory", ""))
+                if isinstance(raw, dict)
+                else None
             )
+            if (
+                stored is None
+                or stored.record_id != record.record_id
+                or stored.revision != record.revision
+                or stored.text != record.text
+            ):
+                raise MemoryBackendError("Mem0 write could not be verified.")
+        except MemoryBackendError:
+            raise
         except Exception as exc:
             detail = _sanitize_error(str(exc), secret=self._api_key)
             raise MemoryBackendError(f"Mem0 write failed: {detail}") from None
-        rows = added.get("results", []) if isinstance(added, dict) else []
-        if rows and isinstance(rows[0], dict) and isinstance(rows[0].get("id"), str):
-            self._id_map[record.record_id] = rows[0]["id"]
+        self._id_map[record.record_id] = mem0_id
         self._cache_records[record.record_id] = record
 
     def get(self, record_id: str) -> StoredMemory | None:
@@ -268,7 +316,6 @@ class Mem0QdrantBackend:
 
     def delete(self, record_id: str) -> bool:
         client = self._ensure_client()
-        self._cache_records.pop(record_id, None)
         mem0_id = self._lookup_mem0_id(record_id)
         if mem0_id is None:
             return False
@@ -278,6 +325,7 @@ class Mem0QdrantBackend:
             detail = _sanitize_error(str(exc), secret=self._api_key)
             raise MemoryBackendError(f"Mem0 delete failed: {detail}") from None
         self._id_map.pop(record_id, None)
+        self._cache_records.pop(record_id, None)
         return True
 
     def list_allowed_ids(
@@ -285,6 +333,8 @@ class Mem0QdrantBackend:
         *,
         allowed_ids: frozenset[str],
         query: str,
+        tenant_id: str,
+        user_id: str,
     ) -> list[StoredMemory]:
         """Semantic search strictly restricted to host-approved `allowed_ids`."""
         if not allowed_ids:
@@ -293,7 +343,11 @@ class Mem0QdrantBackend:
         try:
             res = client.search(
                 query,
-                top_k=max(20, len(allowed_ids) * 2),
+                filters={
+                    **self._scope(tenant_id, user_id),
+                    "host_record_id": {"in": sorted(allowed_ids)},
+                },
+                top_k=min(20, len(allowed_ids)),
                 threshold=0.1,
             )
         except Exception as exc:
@@ -337,12 +391,21 @@ class HostMemoryRecallAdapter:
     def __init__(self, service: HostMemoryService) -> None:
         self._service = service
 
-    def recall(self, *, tenant_id: str, user_id: str, agent_id: str, query: str) -> tuple[str, ...]:
+    def recall(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        agent_id: str,
+        query: str,
+        privacy_policy: str = "local_only",
+    ) -> tuple[str, ...]:
         outcome = self._service.recall(
             tenant_id=tenant_id,
             user_id=user_id,
             agent_id=agent_id,
             query=query,
+            privacy_policy=privacy_policy,
         )
         if outcome.degraded:
             return ()

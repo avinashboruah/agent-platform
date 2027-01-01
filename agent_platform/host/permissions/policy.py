@@ -15,7 +15,9 @@ PolicyEffect = Literal["allow_auto", "needs_approval", "deny"]
 
 DIRECT_USER_REQUEST_SOURCES = frozenset({"cli", "web", "livekit"})
 DIRECT_USER_DATA_SOURCES = frozenset({"user", "local"})
-DIRECT_AUTO_TOOLS = frozenset({"tasks.create", "reminders.create"})
+DIRECT_AUTO_TOOLS = frozenset(
+    {"tasks.create", "tasks.update", "tasks.complete", "reminders.create"}
+)
 
 
 def _iso_utc(now: datetime) -> str:
@@ -190,6 +192,22 @@ def seed_local_task_policy(
         effect=tasks_create_effect,
         now=now,
     )
+    mutation_defaults: tuple[tuple[str, PolicyEffect], ...] = (
+        ("tasks.update", "allow_auto"),
+        ("tasks.complete", "allow_auto"),
+        ("tasks.delete", "needs_approval"),
+    )
+    for tool, effect in mutation_defaults:
+        _seed_permission_if_missing(
+            conn,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            agent_id=agent_id,
+            account_id=account_id,
+            tool_name=tool,
+            effect=effect,
+            now=now,
+        )
     _seed_permission_if_missing(
         conn,
         tenant_id=tenant_id,

@@ -287,6 +287,7 @@ def build_task_model(
         base_url=base_url,
         is_local=is_local,
         client_factory=lambda **kw: build_chat_client(spec, **kw),
+        configured_attempts=1 if spec.provider_id == "google" else None,
     )
 
 

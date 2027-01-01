@@ -99,4 +99,5 @@ class GoogleGenAIModel(LangChainTaskModel):
             api_key=resolved_key,
             timeout_seconds=timeout_seconds,
             is_local=False,
+            configured_attempts=1,
         )

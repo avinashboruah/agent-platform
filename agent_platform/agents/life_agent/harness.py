@@ -12,6 +12,7 @@ Safety invariants:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any, Literal, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -111,6 +112,7 @@ def build_life_agent_graph(
     bridge: HostBridge,
     checkpointer: BaseCheckpointSaver[Any],
     on_event: ProgressEmitter | None = None,
+    on_reply_correction: Callable[[str], None] | None = None,
 ) -> Any:
     """Compile the Phase 1D LangGraph workflow with an injected host and checkpointer."""
 
@@ -240,7 +242,9 @@ def build_life_agent_graph(
         if raw_receipt is None:
             if not state.get("proposal_json"):
                 safe_reply = ensure_honest_reply(
-                    state.get("reply") or "", has_verified_receipt=False
+                    state.get("reply") or "",
+                    has_verified_receipt=False,
+                    on_correction=on_reply_correction,
                 )
                 return {
                     "status": "completed",

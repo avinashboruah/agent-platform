@@ -42,12 +42,30 @@ class CalendarEvent(BaseModel):
     summary: str = "(Untitled)"
     start: EventTime
     end: EventTime
+    status: str | None = None
+
+
+_CALENDAR_METADATA_KEYS = frozenset(
+    {"accessRole", "summary", "defaultReminders", "updated", "kind"}
+)
 
 
 class CalendarPage(BaseModel):
     model_config = ConfigDict(extra="ignore")
     events: list[CalendarEvent]
     nextPageToken: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def allow_omitted_empty_events(cls, data: Any) -> Any:
+        """Accept Google MCP omitting `events` on empty days, never on malformed/error dicts."""
+        if not isinstance(data, dict) or "events" in data:
+            return data
+        if "error" in data:
+            return data
+        if "timeZone" in data and (_CALENDAR_METADATA_KEYS & data.keys()):
+            return {**data, "events": []}
+        return data
 
 
 def _payload(result: dict[str, Any]) -> dict[str, Any]:
@@ -93,9 +111,11 @@ async def read_calendar_day(
                 "summary": ev.summary,
                 "start": ev.start.dateTime or ev.start.date,
                 "end": ev.end.dateTime or ev.end.date,
+                "status": ev.status,
                 "etag": None,
             }
             for ev in page.events
+            if (ev.status or "").casefold() != "cancelled"
         )
         if not page.nextPageToken:
             return {"date": local_date, "timezone": timezone, "events": events}
