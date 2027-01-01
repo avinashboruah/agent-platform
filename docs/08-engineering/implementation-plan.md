@@ -1,5 +1,7 @@
 # Agent Platform implementation plan
 
+For the current conversation-continuity milestone and the owner's nine-area code audit, follow the [conversation and reliability plan](conversation-and-reliability-plan.md). It supplements this original roadmap with phased work, evidence gaps and acceptance gates; it does not mark outstanding features complete.
+
 **25 December 2026 · Architecture 1.0.0 · Phases 1A–1D implemented and tested**
 
 **First goal** — In a terminal, ask Life Agent to save “Start the job application”. Approve it, close the program and come back. The task should appear once. Repeating the request should show the original result. Declining a different task should leave the list unchanged.

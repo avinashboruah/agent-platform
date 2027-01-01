@@ -17,3 +17,9 @@ Use an ADR when a choice affects multiple packages, data ownership, public contr
 | [ADR-006 — Share verified skill packages and isolate routing per user](ADR-006-skill-storage-and-routing.md) | Accepted | [#28](https://github.com/avinashboruah/agent-platform/issues/28), [#65](https://github.com/avinashboruah/agent-platform/issues/65) |
 | [ADR-007 — Reminder retries and duplicate creation](ADR-007-reminder-creation-identity.md) | Accepted | Reminder notification workflow |
 | [ADR-008 — Personal context and useful daily guidance](ADR-008-personal-context-and-daily-guidance.md) | Accepted; initial profile implemented | User profile and connected daily workflow |
+| [ADR-009 — Conversation persistence, 10-day retention, and deletion](ADR-009-conversation-persistence-and-retention.md) | Accepted | Conversation continuity (Phase B) |
+| [ADR-010 — Bounded model-directed calendar context](ADR-010-bounded-calendar-context.md) | Proposed; implementation trial | Reply context selection |
+| [ADR-011 — One ongoing conversation and proactive assistance](ADR-011-continuous-chat-and-proactive-assistance.md) | Proposed; research and implementation deferred | Future chat experience |
+| [ADR-012 — Curated personality and bounded planning](ADR-012-curated-personality-and-planning-limits.md) | Accepted for limited implementation | OpenBot follow-up |
+| [ADR-013 — Historical Calendar evidence](ADR-013-historical-calendar-evidence.md) | Accepted for limited implementation | Planning follow-up continuity |
+| [ADR-014 — Agent MCP read access](ADR-014-agent-mcp-tool-access.md) | Accepted for limited repair | Shared tool wiring |

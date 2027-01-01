@@ -7,6 +7,12 @@
 | Plan the first build | [MVP](01-foundation/mvp.md) and [architecture](02-architecture/system-architecture.md) |
 | Set up the CLI and run tests | [Development guide](08-engineering/development.md) · [Compatibility notes](08-engineering/development-setup.md) |
 | Implement the MVP step by step | [Implementation plan](08-engineering/implementation-plan.md) |
+| Implement conversation continuity and audit improvements | [Conversation and reliability plan](08-engineering/conversation-and-reliability-plan.md) |
+| Measure reply context and prepare answer reviews | [Offline reply evaluation](../agent_platform/evaluation/README.md) |
+| Diagnose model timeouts and calendar delays | [Request-stage diagnostics](08-engineering/model-timeout-diagnostics.md) |
+| Use connected tools from chat | [MCP agent wiring](08-engineering/mcp-agent-wiring.md) |
+| Verify memory, skills and connections | [Memory and skill checks](08-engineering/memory-and-skill-verification.md) |
+| Understand saved personality and planning limits | [Curated style and budgets](decisions/ADR-012-curated-personality-and-planning-limits.md) |
 | See proposed assistant behavior | [Life Agent blueprint](../agents/life-agent/README.md) |
 | Prepare a proposal or research note | [Document template](templates/document.md) |
 | Trace a major decision | [Decision index](decisions/README.md) |

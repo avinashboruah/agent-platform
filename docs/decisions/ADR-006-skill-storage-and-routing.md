@@ -48,4 +48,11 @@ Adopt **shared read-only skill packages**, **per-user enablement**, and **progre
 
 ## Review
 
+Implementation note (2026-12-31): the trusted loader validates the source package;
+the host persists its non-executable manifest/capability/guidance snapshot in
+`skill_packages`. This supplies one catalog across restart and installation paths,
+without rereading mutable source files. Administrator pins remain required;
+per-user enablement remains separate. Helpers and automatic tool grants stay
+disabled. See [verification steps](../08-engineering/memory-and-skill-verification.md).
+
 Accepted by the project owner on 2026-12-27. Revisit when the curated catalog grows past ~10 skills, when adding automatic model-tier routing, or if sandboxed executable skill helpers are proposed.

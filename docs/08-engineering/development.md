@@ -398,5 +398,77 @@ request/response plumbing and safety boundaries, not the quality of real replies
 | “Help me plan” with no request to save work. | Provide advice; task/reminder proposal lists stay empty. |
 | “Remind me at 9 tomorrow.” | Interpret the time using the supplied timezone/current time; propose a reminder and leave saving/verification to the host. |
 
-Recent conversation, current task/calendar retrieval and actual usage reporting
-remain follow-up work. A shorter prompt cannot supply missing project context.
+Conversation history, bounded current-record retrieval and provider-reported usage
+now have implementation and synthetic regression checks. Live reply quality and
+provider metadata remain unverified. A shorter prompt cannot supply missing project context.
+
+### Conversation reliability regression checks
+
+For memory privacy/restart checks and trusted installed-skill routing, follow
+[memory and skill verification](memory-and-skill-verification.md). Restart after
+updating to apply the verified-package snapshot migration.
+
+For model or calendar delays, follow
+[request-stage timeout diagnostics](model-timeout-diagnostics.md). It explains
+the phase timings, safe metadata endpoint and bounded synthetic comparison.
+
+For saved next-task recommendations, run
+`uv run --locked pytest -q agent_platform/tests/unit/test_task_recommendations.py agent_platform/tests/integration/test_phase_d_context.py`.
+Task context keeps IDs, titles, priorities and next actions in separate records.
+The context states once that canonical task duration estimates are unknown.
+The shared chat adapter preserves the model's reply; it does not classify wording,
+force the highest-priority task or replace advice with a template. Concise guidance
+asks the model to use those records consistently, respect current needs and avoid
+unsupported duration claims. There is no extra recommendation generation call or
+unused recommendation field in the output schema. Permission, ownership and
+verified-result checks at the action boundary remain unchanged.
+
+The fake-provider tests verify context delivery, natural-reply preservation across
+varied wording, a single invocation without a read and unchanged save proposals. They do not
+prove that a live model reasons correctly or never mixes task details. Evaluate
+these cases with the configured model separately:
+
+| Situation | Expected behaviour |
+| --- | --- |
+| Two tasks with different next actions | Choose relevant work; keep its own details together. |
+| A 45-minute budget without a task estimate | Avoid asserting that the whole task fits. |
+| Current priority changes, fatigue or a request for rest | Adapt the advice; do not mechanically choose the largest priority number. |
+| Missing next action | Ask a focused question or clearly propose a new step rather than calling it saved. |
+| Calendar unavailable or a meeting coming up | Explain the actual evidence and limits without inventing free time. |
+
+Restart the backend to load the updated adapter and bundled Daily Planning 1.0.3,
+then repeat the real next-task question. No database migration is needed.
+
+Calendar context now uses a bounded model-directed read rather than matching
+words in the question. Run
+`uv run --locked pytest -q agent_platform/tests/unit/test_calendar_context_read.py`
+for the read protocol. The model may request one ISO day from the host; after
+date/privacy/connection checks it receives the result and makes one final draft.
+Intermediate task/reminder drafts are discarded. This adds one planning call
+and its tokens when a read is requested; usage metrics record both calls.
+Unrelated replies keep one planning call. See
+[ADR-010](../decisions/ADR-010-bounded-calendar-context.md) for the trial boundaries.
+
+After restarting the backend, compare “Help me decide what to work on” with
+“What should I do now?”, then try “Help me plan January 5” followed by “Continue
+planning that day.” Check the chosen date, calendar-read result, no unsolicited
+writes and provider-reported usage. Test an unrelated question too: it should
+not trigger a calendar read. These live checks remain to be run; scripted probe
+success does not establish semantic selection or answer quality.
+
+Run `uv run --locked pytest -q agent_platform/tests/integration/test_review_regressions.py`
+for synthetic ownership, approval, retry, claim, privacy, date and retention checks.
+These tests use temporary databases and fake services, never your personal host DB.
+For ten controlled conversation cases, use the
+[offline reply evaluation](../../agent_platform/evaluation/README.md). Its local
+packet separates context delivery checks from answer-quality criteria; fake
+responses are never graded as live-model quality.
+Task deletion defaults to approval; a confirmation button does not bypass a denied
+permission. Restart `serve` to apply missing default grants without replacing
+existing user choices. No new schema migration or Python dependency is needed
+for these review fixes.
+
+See [browser regression setup](../../frontend/browser-tests/README.md) for the
+synthetic UI workflow. Run it before claiming browser acceptance. This restricted
+environment cannot install Playwright or open TCP sockets. Live cloud calls,
+Calendar reads, latency benchmarks and a voluntary daily-use trial remain separate.

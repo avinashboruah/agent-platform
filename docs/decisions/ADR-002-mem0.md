@@ -31,4 +31,11 @@ One adapter serves all agents. The host must reconcile partial writes and enforc
 
 ## Review
 
+Implementation note (2026-12-31): memory recall now carries request privacy to the
+host service, with local-only disclosure blocked before cloud search/cache use.
+Mem0 calls include entity/tenant/approved-ID filters. Host metadata is rebound on
+restart; the fake remains development-only. Local SDK/Qdrant persistence is tested
+with offline embedding/model doubles. Live embedding verification is still open.
+See [verification steps](../08-engineering/memory-and-skill-verification.md).
+
 The project owner accepted this choice on 2026-12-25. Performance and privacy tests are pending. Review if isolation or deletion cannot be guaranteed, resource use exceeds the deployment budget, or real planning cases require historical relationship queries. Compare replacements using the same test set.
