@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agent_platform.adapters.models.langchain_model import (
+    FinalTaskDraft,
     LangChainTaskModel,
     ModelProviderError,
     TaskDraft,
@@ -64,7 +65,7 @@ def test_shared_langchain_wrapper_enforces_privacy_and_redacts_secrets() -> None
             self._fail_with = fail_with
 
         def with_structured_output(self, schema: Any) -> FakeClient:
-            assert schema is TaskDraft
+            assert schema is FinalTaskDraft
             return self
 
         def invoke(self, _messages: Any) -> Any:

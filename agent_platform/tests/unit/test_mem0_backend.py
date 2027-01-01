@@ -39,7 +39,7 @@ class _FakeMem0Client:
         metadata: dict[str, Any],
         infer: bool = True,
     ) -> dict[str, Any]:
-        del user_id, agent_id
+        metadata = {**metadata, "user_id": user_id, "agent_id": agent_id}
         self._counter += 1
         mid = f"m_{self._counter}"
         self.infer_flags.append(infer)
@@ -54,17 +54,34 @@ class _FakeMem0Client:
         return self._rows.get(memory_id)
 
     def get_all(self, *, filters: dict[str, Any], top_k: int = 20) -> dict[str, Any]:
-        del top_k
-        rec_id = filters.get("host_record_id")
+        assert filters.get("user_id"), "Mem0 requires an entity scope"
         return {
             "results": [
-                r for r in self._rows.values() if r["metadata"].get("host_record_id") == rec_id
-            ]
+                r
+                for r in self._rows.values()
+                if all(r["metadata"].get(k) == v for k, v in filters.items())
+            ][:top_k]
         }
 
-    def search(self, query: str, *, top_k: int = 20, threshold: float = 0.1) -> dict[str, Any]:
-        del query, top_k, threshold
-        return {"results": list(self._rows.values())}
+    def search(
+        self, query: str, *, filters: dict[str, Any], top_k: int = 20, threshold: float = 0.1
+    ) -> dict[str, Any]:
+        assert filters.get("user_id"), "Mem0 requires an entity scope"
+        allowed = filters["host_record_id"]["in"]
+        return {
+            "results": [
+                r
+                for r in self._rows.values()
+                if r["metadata"].get("user_id") == filters["user_id"]
+                and r["metadata"].get("tenant_id") == filters["tenant_id"]
+                and r["metadata"]["host_record_id"] in allowed
+            ][:top_k]
+        }
+
+    def update(self, memory_id: str, *, text: str, metadata: dict[str, Any]) -> None:
+        old = self._rows[memory_id]
+        old["memory"] = text
+        old["metadata"] = {**old["metadata"], **metadata, "user_id": old["metadata"]["user_id"]}
 
     def delete(self, memory_id: str) -> None:
         self._rows.pop(memory_id, None)
@@ -96,7 +113,9 @@ def test_mem0_backend_masks_api_key_in_init_errors(tmp_path: Path) -> None:
         client_factory=broken_factory,
     )
     with pytest.raises(MemoryBackendError) as exc_info:
-        backend.list_allowed_ids(allowed_ids=frozenset({"mem_1"}), query="study")
+        backend.list_allowed_ids(
+            allowed_ids=frozenset({"mem_1"}), query="study", tenant_id="local", user_id="user-a"
+        )
     assert secret not in str(exc_info.value)
     assert "[REDACTED]" in str(exc_info.value)
 
@@ -123,14 +142,28 @@ def test_mem0_backend_roundtrip_scope_filter_and_infer_false(tmp_path: Path) -> 
         now=BASE_TIME,
     )
     rec = svc.confirm(
-        tenant_id="local", user_id="user-a", suggestion_id=s1.suggestion_id, now=BASE_TIME
+        tenant_id="local",
+        user_id="user-a",
+        suggestion_id=s1.suggestion_id,
+        now=BASE_TIME,
+        privacy_policy="cloud_allowed",
     )
     assert client.infer_flags == [False]
     assert adapter.recall(
-        tenant_id="local", user_id="user-a", agent_id="life-agent", query="study"
+        tenant_id="local",
+        user_id="user-a",
+        agent_id="life-agent",
+        query="study",
+        privacy_policy="cloud_allowed",
     ) == ("I prefer morning study",)
     assert (
-        adapter.recall(tenant_id="local", user_id="user-b", agent_id="life-agent", query="study")
+        adapter.recall(
+            tenant_id="local",
+            user_id="user-b",
+            agent_id="life-agent",
+            query="study",
+            privacy_policy="cloud_allowed",
+        )
         == ()
     )
 
@@ -143,15 +176,26 @@ def test_mem0_backend_roundtrip_scope_filter_and_infer_false(tmp_path: Path) -> 
         new_text="I prefer evening study",
         actor="user",
         now=BASE_TIME,
+        privacy_policy="cloud_allowed",
     )
     assert adapter.recall(
-        tenant_id="local", user_id="user-a", agent_id="life-agent", query="study"
+        tenant_id="local",
+        user_id="user-a",
+        agent_id="life-agent",
+        query="study",
+        privacy_policy="cloud_allowed",
     ) == ("I prefer evening study",)
 
     # Forget deletes immediately.
     svc.forget(tenant_id="local", user_id="user-a", record_id=rec.record_id)
     assert (
-        adapter.recall(tenant_id="local", user_id="user-a", agent_id="life-agent", query="study")
+        adapter.recall(
+            tenant_id="local",
+            user_id="user-a",
+            agent_id="life-agent",
+            query="study",
+            privacy_policy="cloud_allowed",
+        )
         == ()
     )
     assert backend.get(rec.record_id) is None
@@ -171,4 +215,12 @@ def test_mem0_backend_roundtrip_scope_filter_and_infer_false(tmp_path: Path) -> 
         updated_at=BASE_TIME.isoformat(),
     )
     backend.put(other, infer=False)
-    assert backend.list_allowed_ids(allowed_ids=frozenset({"mem_none"}), query="private") == []
+    assert (
+        backend.list_allowed_ids(
+            allowed_ids=frozenset({"mem_none"}),
+            query="private",
+            tenant_id="local",
+            user_id="user-a",
+        )
+        == []
+    )

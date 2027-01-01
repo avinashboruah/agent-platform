@@ -57,6 +57,9 @@ def test_mcp_catalog_starts_disconnected_and_connects_over_real_stdio(tmp_path: 
     )
 
     async def _exercise() -> None:
+        from agent_platform.tests.async_support import require_worker_wakeups
+
+        require_worker_wakeups()
         bindings = await registry.connect("google-calendar")
         assert len(bindings) == 1
         b = bindings[0]

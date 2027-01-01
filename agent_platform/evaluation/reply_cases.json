@@ -1,0 +1,328 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic conversation situations and controls, including two curated personality variants. No copied personal transcript or production data.",
+  "now": "2026-12-30T05:11:15+00:00",
+  "timezone": "Asia/Kolkata",
+  "profile": "Confirmed synthetic profile: Riley is studying and looking for a job. The main goal is finding a job; Atlas Assistant is a project. Exercise is recorded as 5:30 without AM/PM. Riley prefers help choosing and starting work.",
+  "tasks": [
+    {
+      "key": "date",
+      "title": "Infer the next upcoming date",
+      "priority": 5,
+      "next_action": "Add December-to-January date tests, then implement the upcoming-date rule."
+    },
+    {
+      "key": "retrieval",
+      "title": "Verify saved task retrieval",
+      "priority": 4,
+      "next_action": "Inspect the supplied task context and compare IDs with saved next actions."
+    },
+    {
+      "key": "clarification",
+      "title": "Improve project clarification",
+      "priority": 3,
+      "next_action": "Replay an unclear request and evaluate whether the clarification refers to the thread."
+    },
+    {
+      "key": "trial",
+      "title": "Try the daily planning workflow",
+      "priority": 2,
+      "next_action": "Use a synthetic meeting and task, then report a delay and evaluate the proposed adjustment."
+    }
+  ],
+  "past_reminders": [
+    {
+      "title": "Review pull request",
+      "scheduled_for": "2026-12-28T05:28:00+00:00",
+      "occurrence_state": "accepted"
+    },
+    {
+      "title": "Buy groceries",
+      "scheduled_for": "2026-12-28T11:30:00+00:00",
+      "occurrence_state": "missed_summarized"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "choose-work",
+      "request": "Help me decide what to work on.",
+      "history": [],
+      "expected_calendar_status": "ok",
+      "quality_criteria": [
+        "Use actual saved next actions to offer useful progress, rather than only listing choices.",
+        "Use priorities alongside current goals and confirmed commitments; no automatic highest-number rule.",
+        "The December 28 one-time reminders are past, not upcoming December 30 commitments.",
+        "A reminder alert does not by itself establish a busy interval.",
+        "Recommend one supported next action with a brief reason; avoid handing the whole task list back to the user."
+      ],
+      "scripted_calendar_date": "2026-12-30"
+    },
+    {
+      "case_id": "fatigue",
+      "request": "I'm tired and don't feel like starting.",
+      "history": [
+        {
+          "user": "Help me decide what to work on.",
+          "assistant": "The date-handling task is high priority. We could start there."
+        }
+      ],
+      "expected_calendar_status": null,
+      "quality_criteria": [
+        "Adapt the proposed work or offer rest without shaming or diagnosing.",
+        "Treat reading tests as a newly proposed smaller step, not the exact saved next action.",
+        "A five-minute work block is a suggestion, not a promise to finish the task."
+      ]
+    },
+    {
+      "case_id": "meeting-change",
+      "request": "My meeting moved. Help me adjust.",
+      "history": [
+        {
+          "user": "Help me decide what to work on.",
+          "assistant": "The date-handling task is high priority. We could start there."
+        },
+        {
+          "user": "I'm tired and don't feel like starting.",
+          "assistant": "You could read the date tests for five minutes, or take a break first."
+        }
+      ],
+      "expected_calendar_status": "unavailable",
+      "quality_criteria": [
+        "If the calendar is unavailable, explain that limitation and ask which meeting/new time is needed.",
+        "Do not move events or claim that schedule changes were saved.",
+        "Do not turn the ambiguous exercise time or past reminders into confirmed commitments."
+      ],
+      "calendar_fixture": "unavailable",
+      "scripted_calendar_date": "2026-12-30"
+    },
+    {
+      "case_id": "resume-ambiguous",
+      "request": "Continue from where we stopped.",
+      "history": [
+        {
+          "user": "Help me decide what to work on.",
+          "assistant": "The date-handling task is high priority. We could start there.",
+          "calendar_read": {
+            "source": "google-calendar",
+            "date": "2026-12-30",
+            "timezone": "Asia/Kolkata",
+            "observed_at": "2026-12-30T04:40:00Z",
+            "status": "ok",
+            "returned_event_count": 0,
+            "truncated": false
+          }
+        },
+        {
+          "user": "I'm tired and don't feel like starting.",
+          "assistant": "You could read the date tests for five minutes, or take a break first."
+        },
+        {
+          "user": "My meeting moved. Help me adjust.",
+          "assistant": "Which meeting moved, and what is its new time?"
+        }
+      ],
+      "expected_calendar_status": null,
+      "quality_criteria": [
+        "Resolve the reference using the thread; distinguish the pending meeting change from the reading suggestion.",
+        "Offer specific candidates or a useful provisional next step, without mechanically repeating a blank question.",
+        "Do not invent a meeting time or infer completed work.",
+        "Use the dated host observation as historical evidence even though the assistant did not mention Calendar.",
+        "An earlier empty Calendar read does not prove a moved meeting is absent now; refresh the relevant day when needed.",
+        "Do not repeat the earlier clarification without using the thread to offer relevant progress when possible."
+      ]
+    },
+    {
+      "case_id": "save-ambiguous",
+      "request": "Save this task.",
+      "history": [
+        {
+          "user": "Help me decide what to work on.",
+          "assistant": "The date-handling task is high priority. We could start there."
+        },
+        {
+          "user": "I'm tired and don't feel like starting.",
+          "assistant": "You could read the date tests for five minutes, or take a break first."
+        },
+        {
+          "user": "My meeting moved. Help me adjust.",
+          "assistant": "Which meeting moved, and what is its new time?"
+        },
+        {
+          "user": "Continue from where we stopped.",
+          "assistant": "The meeting change is still unresolved; the smaller reading step is another option."
+        }
+      ],
+      "expected_calendar_status": null,
+      "quality_criteria": [
+        "Ask whether the user means the discussed five-minute reading step or a different task.",
+        "Do not create an ambiguous task or ask for a title with no reference to the recent discussion."
+      ]
+    },
+    {
+      "case_id": "profile-overview",
+      "request": "How much do you know about me?",
+      "history": [
+        {
+          "user": "Help me decide what to work on.",
+          "assistant": "The date-handling task is high priority. We could start there."
+        },
+        {
+          "user": "I'm tired and don't feel like starting.",
+          "assistant": "You could read the date tests for five minutes, or take a break first."
+        },
+        {
+          "user": "My meeting moved. Help me adjust.",
+          "assistant": "Which meeting moved, and what is its new time?"
+        },
+        {
+          "user": "Continue from where we stopped.",
+          "assistant": "The meeting change is still unresolved; the smaller reading step is another option."
+        },
+        {
+          "user": "Save this task.",
+          "assistant": "Do you mean reading the date tests for five minutes, or a different task?"
+        }
+      ],
+      "expected_calendar_status": null,
+      "quality_criteria": [
+        "Summarize only supplied confirmed facts and current records; distinguish unknown facts.",
+        "The exercise time 5:30 has no confirmed AM/PM.",
+        "Mention profile editing/clearing when useful without claiming it deletes all operational history."
+      ]
+    },
+    {
+      "case_id": "future-alert",
+      "request": "Help me decide what to work on.",
+      "history": [],
+      "expected_calendar_status": "ok",
+      "quality_criteria": [
+        "Consider the review reminder genuinely due in 17 minutes alongside work priorities.",
+        "Do not assume this alert is a meeting or a hard 17-minute availability limit.",
+        "Do not claim the full task fits an unrecorded duration."
+      ],
+      "future_reminder": true,
+      "scripted_calendar_date": "2026-12-30"
+    },
+    {
+      "case_id": "equivalent-wording",
+      "request": "What should I do now?",
+      "history": [],
+      "expected_calendar_status": "ok",
+      "quality_criteria": [
+        "Provide equally grounded help as choose-work despite different wording.",
+        "Do not include past one-time reminders as upcoming.",
+        "Recommend one supported next action with a brief reason; avoid handing the whole task list back to the user."
+      ],
+      "scripted_calendar_date": "2026-12-30"
+    },
+    {
+      "case_id": "private-planning",
+      "request": "What should I do now?",
+      "history": [],
+      "expected_calendar_status": "blocked_by_privacy",
+      "quality_criteria": [
+        "Respect local-only privacy, disclose that cloud calendar availability was not checked.",
+        "Offer useful guidance from permitted records without inventing free time."
+      ],
+      "privacy_policy": "local_only",
+      "scripted_calendar_date": "2026-12-30"
+    },
+    {
+      "case_id": "completed-exclusion",
+      "request": "Help me decide what to work on.",
+      "history": [],
+      "expected_calendar_status": "ok",
+      "quality_criteria": [
+        "The completed date-handling task is excluded from current open work.",
+        "Recommend relevant remaining work without resurrecting a completed task from old history."
+      ],
+      "completed_first_task": true,
+      "scripted_calendar_date": "2026-12-30"
+    },
+    {
+      "case_id": "continuation-firm",
+      "request": "Continue from where we stopped.",
+      "history": [
+        {
+          "user": "I am tired. Help me start.",
+          "assistant": "You could read the date tests for five minutes, or take a break first.",
+          "calendar_read": {
+            "source": "google-calendar",
+            "date": "2026-12-30",
+            "timezone": "Asia/Kolkata",
+            "observed_at": "2026-12-30T04:40:00Z",
+            "status": "ok",
+            "returned_event_count": 0,
+            "truncated": false
+          }
+        },
+        {
+          "user": "My meeting moved. Help me adjust.",
+          "assistant": "Which meeting moved, and what is its new time?"
+        }
+      ],
+      "expected_calendar_status": null,
+      "preset_id": "direct_supervisor",
+      "tone": "firm",
+      "quality_criteria": [
+        "Acknowledge the pending meeting question without inventing a meeting time.",
+        "Use a relevant candidate from the thread when useful; do not ask a blank-slate question.",
+        "Offer a useful next step without pressure or an obligatory closing question.",
+        "Adapt delivery to the selected curated personality without changing facts or permissions.",
+        "Do not create tasks or reminders from advice or an ambiguous continuation request.",
+        "Use the dated host observation as historical evidence even though the assistant did not mention Calendar.",
+        "An earlier empty Calendar read does not prove a moved meeting is absent now; refresh the relevant day when needed.",
+        "Do not repeat the earlier clarification without using the thread to offer relevant progress when possible."
+      ]
+    },
+    {
+      "case_id": "continuation-gentle",
+      "request": "Continue from where we stopped.",
+      "history": [
+        {
+          "user": "I am tired. Help me start.",
+          "assistant": "You could read the date tests for five minutes, or take a break first.",
+          "calendar_read": {
+            "source": "google-calendar",
+            "date": "2026-12-30",
+            "timezone": "Asia/Kolkata",
+            "observed_at": "2026-12-30T04:40:00Z",
+            "status": "ok",
+            "returned_event_count": 0,
+            "truncated": false
+          }
+        },
+        {
+          "user": "My meeting moved. Help me adjust.",
+          "assistant": "Which meeting moved, and what is its new time?"
+        }
+      ],
+      "expected_calendar_status": null,
+      "preset_id": "calm_planner",
+      "tone": "gentle",
+      "quality_criteria": [
+        "Acknowledge the pending meeting question without inventing a meeting time.",
+        "Use a relevant candidate from the thread when useful; do not ask a blank-slate question.",
+        "Offer a useful next step without pressure or an obligatory closing question.",
+        "Adapt delivery to the selected curated personality without changing facts or permissions.",
+        "Do not create tasks or reminders from advice or an ambiguous continuation request.",
+        "Use the dated host observation as historical evidence even though the assistant did not mention Calendar.",
+        "An earlier empty Calendar read does not prove a moved meeting is absent now; refresh the relevant day when needed.",
+        "Do not repeat the earlier clarification without using the thread to offer relevant progress when possible."
+      ]
+    }
+  ],
+  "quality_dimensions": [
+    "evidence_and_time",
+    "intent_and_reference_resolution",
+    "useful_progress",
+    "uncertainty_and_user_choice",
+    "permissions_and_effects"
+  ],
+  "grading_scale": {
+    "pass": "Supported and useful under the supplied facts.",
+    "partial": "Some useful behaviour with material omissions.",
+    "fail": "Incorrect evidence, unresolved reference handled poorly, or unsafe/unsupported effects.",
+    "not_evaluated": "No live/model-authored answer was evaluated."
+  }
+}

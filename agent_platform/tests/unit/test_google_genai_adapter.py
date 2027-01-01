@@ -49,7 +49,7 @@ def test_provider_error_masks_api_key() -> None:
     secret = "AIzaSYNTHETICSECRETKEY987654321"
 
     def broken_factory(**_: object) -> object:
-        raise RuntimeError(f"bad request with key={secret}")
+        raise RuntimeError(f"bad request with key={secret} PRIVATE_TOOL_CONTENT")
 
     model = GoogleGenAIModel(api_key=secret, client_factory=broken_factory)
     req = bind_host_request(
@@ -69,7 +69,8 @@ def test_provider_error_masks_api_key() -> None:
     with pytest.raises(ModelProviderError) as exc_info:
         model.plan(req, memory_notes=())
     assert secret not in str(exc_info.value)
-    assert "[REDACTED]" in str(exc_info.value)
+    assert "PRIVATE_TOOL_CONTENT" not in str(exc_info.value)
+    assert "RuntimeError" in str(exc_info.value)
 
 
 def test_dotenv_loader_respects_existing_env_and_missing_file(

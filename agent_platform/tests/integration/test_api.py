@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine
 
 from agent_platform.adapters.models.policy_guard import (
     ModelDisclosureError,
@@ -18,7 +19,11 @@ from agent_platform.adapters.models.policy_guard import (
 from agent_platform.adapters.models.scripted import ScriptedModel
 from agent_platform.host.api.app import assert_loopback_host, create_app
 from agent_platform.host.api.auth import AuthenticatedPrincipal, SessionStore
-from agent_platform.host.permissions.policy import PolicyEffect, seed_local_task_policy
+from agent_platform.host.permissions.policy import (
+    PolicyEffect,
+    seed_local_task_policy,
+    set_permission,
+)
 from agent_platform.host.skills.loader import (
     SkillManager,
     _collect_safe_files,
@@ -72,7 +77,7 @@ def _make_app(
     *,
     allowlist: dict[str, TrustEntry] | None = None,
     tasks_create_effect: PolicyEffect = "needs_approval",
-) -> tuple[TestClient, Path, object]:
+) -> tuple[TestClient, Path, Engine]:
     host_db = tmp_path / "host.db"
     cp_db = tmp_path / "checkpoints.db"
     upgrade_schema(host_db)
@@ -417,6 +422,18 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
         assert client.delete(f"/api/memory/{rec_id}", headers=headers_a).status_code == 200
         assert client.get("/api/memory", headers=headers_a).json()["records"] == []
 
+        # This CRUD-parity scenario explicitly allows deletes; approval has separate checks.
+        with engine.begin() as conn:
+            set_permission(
+                conn,
+                tenant_id="local",
+                user_id="local-user",
+                agent_id="life-agent",
+                account_id="local",
+                tool_name="tasks.delete",
+                effect="allow_auto",
+                now=BASE_TIME,
+            )
         # Task CRUD: edit, stale version 409, complete, delete requires confirmed=true.
         saved_task = client.get("/api/tasks", headers=headers_a).json()["tasks"][0]
         tid = saved_task["task_id"]
@@ -426,7 +443,7 @@ def test_full_app_flow_sse_replay_presets_and_skill_rollback(tmp_path: Path) -> 
                 json={"expected_version": 1, "title": "Updated title"},
                 headers=headers_b,
             ).status_code
-            == 409
+            == 404
         )
         t_upd = client.put(
             f"/api/tasks/{tid}",

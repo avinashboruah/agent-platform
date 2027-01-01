@@ -264,7 +264,7 @@ def test_memory_persists_across_host_restart(tmp_path: Path) -> None:
     engine_2 = create_host_engine(host_db)
     try:
         mem_2 = HostMemoryService(
-            backend=backend, journal=DeletionJournal(journal_path), engine=engine_2
+            backend=FakeMemoryBackend(), journal=DeletionJournal(journal_path), engine=engine_2
         )
         # Confirmed record + share grant survive; forgotten record stays gone.
         assert [
