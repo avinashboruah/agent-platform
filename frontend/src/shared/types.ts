@@ -1,4 +1,7 @@
 export type ViewId =
+  | "home"
+  | "more"
+  | "planner"
   | "chat"
   | "tasks"
   | "calendar"
@@ -12,27 +15,70 @@ export type ViewId =
   | "activity"
   | "settings";
 
-export type ProfileSituation = "working" | "studying" | "job_search" | "business" | "caregiving" | "mixed";
-export type ProfileObstacle = "choosing" | "starting" | "switching" | "remembering" | "estimating" | "changes";
+export type ProfileSituation =
+  | "working"
+  | "studying"
+  | "job_search"
+  | "business"
+  | "caregiving"
+  | "mixed";
+export type ProfileObstacle =
+  | "choosing"
+  | "starting"
+  | "switching"
+  | "remembering"
+  | "estimating"
+  | "changes";
 export type ProfileSupport = "next_action" | "day_plan" | "small_steps" | "check_ins";
 export interface ProfileGoal {
-  goal_id: string | null; version: number | null; title: string; target_date: string | null; main: boolean;
+  goal_id: string | null;
+  version: number | null;
+  title: string;
+  target_date: string | null;
+  main: boolean;
 }
 export interface ProfileRoutine {
-  routine_id: string | null; version: number | null; title: string; cadence: string; protection: "fixed" | "preferred";
+  routine_id: string | null;
+  version: number | null;
+  title: string;
+  cadence: string;
+  protection: "fixed" | "preferred";
 }
 export interface ProfileAnswers {
-  preferred_name: string; timezone: string; situations: ProfileSituation[]; situation_details: string;
-  goals: ProfileGoal[]; help_choose_priority: boolean; day_pattern: "unknown" | "regular" | "varies";
+  preferred_name: string;
+  timezone: string;
+  situations: ProfileSituation[];
+  situation_details: string;
+  goals: ProfileGoal[];
+  help_choose_priority: boolean;
+  day_pattern: "unknown" | "regular" | "varies";
   work_windows: Array<{ days: number[]; start: string; end: string }>;
-  routines: ProfileRoutine[]; obstacles: ProfileObstacle[]; support: ProfileSupport[];
-  check_in: "off" | "day_start" | "block_end" | "custom" | "later"; check_in_time: string | null;
+  routines: ProfileRoutine[];
+  obstacles: ProfileObstacle[];
+  support: ProfileSupport[];
+  check_in: "off" | "day_start" | "block_end" | "custom" | "later";
+  check_in_time: string | null;
 }
 export interface UserProfile {
-  revision: number; state: "not_started" | "draft" | "completed" | "skipped";
-  confirmed: ProfileAnswers | null; draft: ProfileAnswers | null; summary: string;
-  available_goals: Array<{ goal_id: string; version: number; title: string; target_date: string | null; status: string }>;
-  available_routines: Array<{ routine_id: string; version: number; title: string; cadence: string; status: string }>;
+  revision: number;
+  state: "not_started" | "draft" | "completed" | "skipped";
+  confirmed: ProfileAnswers | null;
+  draft: ProfileAnswers | null;
+  summary: string;
+  available_goals: Array<{
+    goal_id: string;
+    version: number;
+    title: string;
+    target_date: string | null;
+    status: string;
+  }>;
+  available_routines: Array<{
+    routine_id: string;
+    version: number;
+    title: string;
+    cadence: string;
+    status: string;
+  }>;
 }
 
 export interface CalendarEventItem {
@@ -139,6 +185,12 @@ export interface SkillItem {
 }
 
 export interface McpConnector {
+  agent_access_enabled?: boolean;
+  agent_model_supports_tools?: boolean;
+  agent_blocked_by_privacy?: boolean;
+  agent_read_tools?: string[];
+  agent_available_read_tools?: number;
+  write_enabled?: boolean;
   connector_id: string;
   display_name: string;
   description: string;
@@ -266,8 +318,50 @@ export interface ChatMessage {
   timestamp: string;
 }
 
+export interface ConversationSettings {
+  persistence_enabled: boolean;
+  retention_days: number;
+  retained_separately: string[];
+}
+
+export interface ConversationSummary {
+  conversation_id: string;
+  title: string;
+  revision: number;
+  next_sequence: number;
+  created_at: string;
+  last_activity_at: string;
+  updated_at: string;
+  has_active_turn: boolean;
+}
+
+export interface ConversationTurn {
+  turn_id: string;
+  conversation_id: string;
+  request_key: string;
+  request_id: string;
+  sequence: number;
+  mode: "preview" | "execute";
+  source: string;
+  privacy_policy: string;
+  user_text: string;
+  assistant_reply: string | null;
+  status: string;
+  used_skill: string | null;
+  operation_ids: string[];
+  suggested_tasks: string[];
+  suggested_reminders: SuggestedReminder[];
+  approval_id: string | null;
+  approval_revision: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface RequestSubmitResponse {
   request_id: string;
+  conversation_id?: string | null;
+  turn_id?: string | null;
+  turn_deleted?: boolean;
   approval_id: string | null;
   revision: number | null;
   replayed: boolean;

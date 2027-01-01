@@ -31,7 +31,7 @@ export function useVoiceMessage(onTranscript: (text: string, submit: boolean) =>
       void audioCtx.current.close().catch(() => {});
       audioCtx.current = null;
     }
-    stream.current?.getTracks().forEach(track => track.stop());
+    stream.current?.getTracks().forEach((track) => track.stop());
     stream.current = null;
     if (mounted.current) {
       setLevel(0);
@@ -81,7 +81,10 @@ export function useVoiceMessage(onTranscript: (text: string, submit: boolean) =>
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; cancel(); };
+    return () => {
+      mounted.current = false;
+      cancel();
+    };
   }, []);
 
   function stop(submit: boolean) {
@@ -102,28 +105,39 @@ export function useVoiceMessage(onTranscript: (text: string, submit: boolean) =>
     setState("starting");
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-        throw new Error("Voice recording is unavailable. Use HTTPS or localhost, or type your message.");
+        throw new Error(
+          "Voice recording is unavailable. Use HTTPS or localhost, or type your message.",
+        );
       }
       const media = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!mounted.current || attempt !== generation.current) {
-        media.getTracks().forEach(track => track.stop());
+        media.getTracks().forEach((track) => track.stop());
         return;
       }
       stream.current = media;
-      const mimeType = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"]
-        .find(type => MediaRecorder.isTypeSupported(type));
+      const mimeType = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find(
+        (type) => MediaRecorder.isTypeSupported(type),
+      );
       if (!mimeType) throw new Error("This browser cannot record a supported audio format.");
       const current = new MediaRecorder(media, { mimeType, audioBitsPerSecond: 64000 });
       recorder.current = current;
       const chunks: Blob[] = [];
       let bytes = 0;
-      current.ondataavailable = event => {
+      current.ondataavailable = (event) => {
         if (attempt !== generation.current) return;
         bytes += event.data.size;
-        if (bytes > 5 * 1024 * 1024) { cancel(); setError("Recording exceeded 5 MB. Try a shorter message."); return; }
+        if (bytes > 5 * 1024 * 1024) {
+          cancel();
+          setError("Recording exceeded 5 MB. Try a shorter message.");
+          return;
+        }
         if (event.data.size) chunks.push(event.data);
       };
-      current.onerror = () => { if (attempt !== generation.current) return; cancel(); setError("Microphone recording failed. Try again."); };
+      current.onerror = () => {
+        if (attempt !== generation.current) return;
+        cancel();
+        setError("Microphone recording failed. Try again.");
+      };
       current.onstop = () => {
         if (!mounted.current || attempt !== generation.current) return;
         releaseMicrophone();
@@ -137,7 +151,9 @@ export function useVoiceMessage(onTranscript: (text: string, submit: boolean) =>
           try {
             const result = await api.transcribeVoice(audio, abort.signal);
             if (!mounted.current || attempt !== generation.current) return;
-            busy.current = false; controller.current = null; setState("idle");
+            busy.current = false;
+            controller.current = null;
+            setState("idle");
             await callback.current(result.text, submit);
           } catch (err) {
             if (mounted.current && attempt === generation.current) {
@@ -145,7 +161,9 @@ export function useVoiceMessage(onTranscript: (text: string, submit: boolean) =>
             }
           } finally {
             if (mounted.current && attempt === generation.current) {
-              busy.current = false; controller.current = null; setState("idle");
+              busy.current = false;
+              controller.current = null;
+              setState("idle");
             }
           }
         })();

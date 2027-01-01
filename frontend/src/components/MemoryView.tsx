@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Check, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
-import { api } from "../api";
-import type { HostMeta, MemoryRecord, MemorySuggestion } from "../types";
+import { api } from "../shared/api";
+import type { HostMeta, MemoryRecord, MemorySuggestion } from "../shared/types";
 
 interface MemoryViewProps {
   meta: HostMeta | null;
@@ -125,28 +125,28 @@ export function MemoryView({ meta }: MemoryViewProps) {
       : "Saved locally (offline search)";
 
   return (
-    <div className="p-6 max-w-3xl mx-auto space-y-8">
+    <div className="px-4 py-5 md:p-6 max-w-3xl mx-auto space-y-6">
       <div className="space-y-1">
-        <h2 className="text-base font-semibold text-[#f3f6fa]">Shared across all agents</h2>
-        <p className="text-xs text-[#8fa7c7] leading-relaxed">
+        <h2 className="text-base font-semibold text-app-text tracking-tight">Shared across all agents</h2>
+        <p className="text-xs text-app-text-muted max-w-[62ch] leading-relaxed">
           {modeLabel}. Only approved facts are remembered. Forgotten items stay deleted even after
           restoring a backup.
         </p>
       </div>
 
       {/* Add preference */}
-      <form onSubmit={handleAdd} className="flex gap-2">
+      <form onSubmit={handleAdd} className="flex flex-col sm:flex-row gap-2">
         <input
           type="text"
           value={newText}
           onChange={(e) => setNewText(e.target.value)}
           placeholder="Add a preference (for example: I prefer morning study)"
-          className="flex-1 rounded-xl border border-[#213a5e] bg-[#132642] px-4 py-2.5 text-sm text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-2 focus:ring-[#fdd48e]/60"
+          className="flex-1 min-w-0 min-h-[42px] rounded-xl border border-app-border bg-app-surface px-4 py-2.5 text-sm text-app-text placeholder:text-app-text-muted focus:outline-none focus:ring-2 focus:ring-app-accent/60"
         />
         <button
           type="submit"
           disabled={saving || !newText.trim()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#fdd48e] hover:bg-[#ffe0a8] disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2.5 text-sm font-semibold text-[#0e1e37] transition"
+          className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-app-accent hover:bg-app-accent-hover disabled:opacity-50 disabled:cursor-not-allowed px-4 text-sm font-semibold text-app-accent-ink transition shrink-0"
         >
           <Plus className="h-4 w-4" />
           Save
@@ -162,13 +162,13 @@ export function MemoryView({ meta }: MemoryViewProps) {
       {/* Pending suggestions */}
       {pending.length > 0 && (
         <section className="space-y-2">
-          <h3 className="text-xs font-medium text-[#fdd48e]">Waiting for your review</h3>
-          <ul className="divide-y divide-[#213a5e] border-t border-b border-[#213a5e]">
+          <h3 className="text-xs font-medium text-app-accent">Waiting for your review</h3>
+          <ul className="divide-y divide-app-border border-t border-b border-app-border">
             {pending.map((sug) => (
               <li key={sug.suggestion_id} className="py-4 flex items-start justify-between gap-4">
                 <div className="space-y-1 min-w-0">
-                  <div className="text-sm text-[#f3f6fa]">{sug.text}</div>
-                  <div className="text-xs text-[#6f89ab]">
+                  <div className="text-sm text-app-text">{sug.text}</div>
+                  <div className="text-xs text-app-text-muted">
                     Source: {sug.source} &nbsp; Expires {sug.expires_at}
                   </div>
                 </div>
@@ -176,7 +176,7 @@ export function MemoryView({ meta }: MemoryViewProps) {
                   <button
                     type="button"
                     onClick={() => void handleConfirm(sug.suggestion_id)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#fdd48e] hover:bg-[#ffe0a8] px-3 py-1.5 text-xs font-semibold text-[#0e1e37] transition"
+                    className="inline-flex items-center gap-1 rounded-lg bg-app-accent hover:bg-app-accent-hover px-3 py-1.5 text-xs font-semibold text-app-accent-ink transition"
                   >
                     <Check className="h-3.5 w-3.5" />
                     Keep
@@ -184,7 +184,7 @@ export function MemoryView({ meta }: MemoryViewProps) {
                   <button
                     type="button"
                     onClick={() => void handleDiscard(sug.suggestion_id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#213a5e] bg-[#132642] hover:border-[#2f7077] px-3 py-1.5 text-xs text-[#d6e2f0] transition"
+                    className="inline-flex items-center gap-1 rounded-lg border border-app-border bg-app-surface hover:border-app-brand px-3 py-1.5 text-xs text-app-text-soft transition"
                   >
                     <X className="h-3.5 w-3.5" />
                     Discard
@@ -199,34 +199,34 @@ export function MemoryView({ meta }: MemoryViewProps) {
       {/* Saved records */}
       <section className="space-y-2">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-medium text-[#8fa7c7]">Remembered</h3>
-          <span className="text-xs text-[#6f89ab] tabular-nums">{records.length}</span>
+          <h3 className="text-xs font-medium text-app-text-muted">Remembered</h3>
+          <span className="text-xs text-app-text-muted tabular-nums">{records.length}</span>
         </div>
 
         {loading ? (
-          <div className="py-8 text-xs text-[#8fa7c7]">Loading memory...</div>
+          <div className="py-8 text-xs text-app-text-muted">Loading memory...</div>
         ) : records.length === 0 ? (
-          <div className="py-10 text-center border-t border-b border-[#213a5e] text-sm text-[#8fa7c7]">
+          <div className="py-10 text-center border-t border-b border-app-border text-sm text-app-text-muted">
             Nothing remembered yet. Add a preference above when you are ready.
           </div>
         ) : (
-          <ul className="divide-y divide-[#213a5e] border-t border-b border-[#213a5e]">
+          <ul className="divide-y divide-app-border border-t border-b border-app-border">
             {records.map((rec) => {
               const isEditing = editingId === rec.record_id;
               return (
                 <li key={rec.record_id} className="py-4 space-y-2">
                   {isEditing ? (
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <input
                         type="text"
                         value={editText}
                         onChange={(e) => setEditText(e.target.value)}
-                        className="flex-1 rounded-lg border border-[#2f7077] bg-[#0a1629] px-3 py-2 text-sm text-[#f3f6fa] focus:outline-none focus:ring-2 focus:ring-[#fdd48e]/60"
+                        className="flex-1 min-w-[180px] rounded-xl border border-app-brand bg-app-deep px-3 py-2 text-sm text-app-text focus:outline-none focus:ring-2 focus:ring-app-accent/60"
                       />
                       <button
                         type="button"
                         onClick={() => void handleSaveEdit(rec)}
-                        className="rounded-lg bg-[#fdd48e] hover:bg-[#ffe0a8] px-3 py-2 text-xs font-semibold text-[#0e1e37] transition"
+                        className="min-h-[38px] rounded-xl bg-app-accent hover:bg-app-accent-hover px-3.5 text-xs font-semibold text-app-accent-ink transition"
                       >
                         Save
                       </button>
@@ -236,7 +236,7 @@ export function MemoryView({ meta }: MemoryViewProps) {
                           setEditingId(null);
                           setEditText("");
                         }}
-                        className="rounded-lg border border-[#213a5e] bg-[#132642] px-3 py-2 text-xs text-[#d6e2f0] transition"
+                        className="min-h-[38px] rounded-xl border border-app-border bg-app-surface px-3.5 text-xs text-app-text-soft transition"
                       >
                         Cancel
                       </button>
@@ -244,12 +244,12 @@ export function MemoryView({ meta }: MemoryViewProps) {
                   ) : (
                     <div className="flex items-start justify-between gap-4">
                       <div className="space-y-1 min-w-0">
-                        <div className="text-sm text-[#f3f6fa]">{rec.text}</div>
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-[#6f89ab]">
+                        <div className="text-sm text-app-text">{rec.text}</div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-app-text-muted">
                           <span className="tabular-nums">v{rec.revision}</span>
                           <span>Owner: {rec.owner_agent_id}</span>
                           {rec.owner_locked && (
-                            <span className="inline-flex items-center gap-1 text-[#8dd0d6]">
+                            <span className="inline-flex items-center gap-1 text-app-accent">
                               <Lock className="h-3 w-3" />
                               Locked to you
                             </span>
@@ -262,7 +262,7 @@ export function MemoryView({ meta }: MemoryViewProps) {
                               type="button"
                               onClick={() => void handleRevokeShare(rec.record_id, agentId)}
                               title={`Revoke ${agentId} access`}
-                              className="inline-flex items-center gap-1 rounded-full border border-[#2f7077]/65 bg-[#2f7077]/20 px-2 py-0.5 text-[11px] text-[#cfe0f2] hover:border-red-400/50 hover:text-red-200 transition"
+                              className="inline-flex items-center gap-1 rounded-full border border-app-brand/65 bg-app-brand/20 px-2 py-0.5 text-[11px] text-app-text-soft hover:border-red-400/50 hover:text-red-200 transition"
                             >
                               {agentId}
                               <X className="h-2.5 w-2.5" />
@@ -284,7 +284,7 @@ export function MemoryView({ meta }: MemoryViewProps) {
                               }
                             }}
                             placeholder="+ Share with agent"
-                            className="w-36 rounded-full border border-[#213a5e] bg-[#0a1629] px-2.5 py-0.5 text-[11px] text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-1 focus:ring-[#fdd48e]/60"
+                            className="w-36 rounded-full border border-app-border bg-app-deep px-2.5 py-0.5 text-[11px] text-app-text placeholder:text-app-text-muted focus:outline-none focus:ring-1 focus:ring-app-accent/60"
                           />
                         </div>
                       </div>
@@ -297,7 +297,7 @@ export function MemoryView({ meta }: MemoryViewProps) {
                           }}
                           aria-label="Edit memory"
                           title="Edit"
-                          className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#8fa7c7] hover:text-[#f3f6fa] hover:bg-[#132642] transition"
+                          className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-app-text-muted hover:text-app-text hover:bg-app-surface transition"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
@@ -306,7 +306,7 @@ export function MemoryView({ meta }: MemoryViewProps) {
                           onClick={() => void handleForget(rec.record_id)}
                           aria-label="Forget memory"
                           title="Forget"
-                          className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#8fa7c7] hover:text-red-300 hover:bg-red-500/10 transition"
+                          className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-app-text-muted hover:text-red-300 hover:bg-red-500/10 transition"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

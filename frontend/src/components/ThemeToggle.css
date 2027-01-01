@@ -1,0 +1,85 @@
+/*
+From Uiverse.io by rishichawda - https://uiverse.io/rishichawda/fluffy-robin-48
+MIT License, Copyright (c) I had seen the design concept somewhere and Implemented it on my website (converted the image to svg, added transitions). this was a couple of years ago so i'm not able to find the dribbble or figma link (or wherever i found it). , rishichawda (Rishi Kumar Chawda)
+*/
+
+.uiverse-theme-toggle {
+  font-size: 14px;
+  position: relative;
+  display: inline-block;
+  width: 5.2em;
+  flex-shrink: 0;
+  cursor: pointer;
+  line-height: 0;
+}
+
+.uiverse-theme-toggle__input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.uiverse-theme-toggle__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 9999px;
+}
+
+.uiverse-theme-toggle__input:focus-visible + .uiverse-theme-toggle__svg {
+  outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent);
+  outline-offset: 2px;
+}
+
+.uiverse-theme-toggle__container,
+.uiverse-theme-toggle__patches,
+.uiverse-theme-toggle__stars,
+.uiverse-theme-toggle__button,
+.uiverse-theme-toggle__sun,
+.uiverse-theme-toggle__moon,
+.uiverse-theme-toggle__cloud {
+  transition-property: all;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  transition-duration: 0.25s;
+}
+
+.uiverse-theme-toggle__input:checked + .uiverse-theme-toggle__svg .uiverse-theme-toggle__container {
+  fill: #2b4360;
+}
+
+.uiverse-theme-toggle__input:checked + .uiverse-theme-toggle__svg .uiverse-theme-toggle__button {
+  transform: translate(28px, 2.333px);
+}
+
+.uiverse-theme-toggle__sun {
+  opacity: 1;
+}
+
+.uiverse-theme-toggle__input:checked + .uiverse-theme-toggle__svg .uiverse-theme-toggle__sun {
+  opacity: 0;
+}
+
+.uiverse-theme-toggle__moon {
+  opacity: 0;
+}
+
+.uiverse-theme-toggle__input:checked + .uiverse-theme-toggle__svg .uiverse-theme-toggle__moon {
+  opacity: 1;
+}
+
+.uiverse-theme-toggle__cloud {
+  opacity: 1;
+}
+
+.uiverse-theme-toggle__input:checked + .uiverse-theme-toggle__svg .uiverse-theme-toggle__cloud {
+  opacity: 0;
+}
+
+.uiverse-theme-toggle__stars {
+  opacity: 0;
+}
+
+.uiverse-theme-toggle__input:checked + .uiverse-theme-toggle__svg .uiverse-theme-toggle__stars {
+  opacity: 1;
+}

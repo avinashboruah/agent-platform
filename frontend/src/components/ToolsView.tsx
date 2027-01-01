@@ -14,14 +14,15 @@ import {
   Unplug,
   X,
 } from "lucide-react";
-import type { McpConnector } from "../types";
+import type { McpConnector } from "../shared/types";
 
 interface ToolsViewProps {
   connectors: McpConnector[];
   connectionNotice: string | null;
   onDisconnectGoogleAccount: () => Promise<void>;
-  onConnectGoogleService: (connectorId: string) => Promise<void>;
+  onConnect: (connectorId: string) => Promise<void>;
   onDisconnect: (connectorId: string) => Promise<void>;
+  onAgentAccess: (connectorId: string, enabled: boolean) => Promise<void>;
 }
 
 const CONNECTION_NOTICES: Record<string, { text: string; tone: "ok" | "warn" | "error" }> = {
@@ -61,16 +62,17 @@ const TOOL_ICONS: Record<
   },
   "local-notes": {
     icon: NotebookPen,
-    tileClass: "bg-[#2f7077]/30 text-[#9ad9df] border-[#2f7077]/60",
+    tileClass: "bg-app-brand/30 text-app-accent border-app-brand/60",
   },
 };
 
 export function ToolsView({
   connectors,
   connectionNotice,
-  onConnectGoogleService,
+  onConnect,
   onDisconnectGoogleAccount,
   onDisconnect,
+  onAgentAccess,
 }: ToolsViewProps) {
   const [selected, setSelected] = useState<McpConnector | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
@@ -89,15 +91,28 @@ export function ToolsView({
       return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  async function handleAgentAccess(connectorId: string, enabled: boolean) {
+    setActionError(null);
+    setBusyId(connectorId);
+    try {
+      await onAgentAccess(connectorId, enabled);
+      setSelected(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not change agent access.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleConnect(connectorId: string) {
     setActionError(null);
     setBusyId(connectorId);
     try {
-      await onConnectGoogleService(connectorId);
+      await onConnect(connectorId);
       setSelected(null);
       setBusyId(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not start Google sign-in.");
+      setActionError(err instanceof Error ? err.message : "Could not connect this service.");
       setBusyId(null);
     }
   }
@@ -128,22 +143,28 @@ export function ToolsView({
   const notice = connectionNotice ? CONNECTION_NOTICES[connectionNotice] : null;
 
   return (
-    <div className="p-5 md:p-8 max-w-4xl mx-auto space-y-5">
+    <div className="px-4 py-5 md:p-6 max-w-4xl mx-auto space-y-5">
       {connectors.some(c => c.auth_mode === "oauth_web" && c.connect_available) && (
-        <div className="text-xs text-[#9cb2ce] flex justify-between gap-3">
-          <span>Google services share sign-in. Enable each separately. Read access only; approval-protected data may be omitted.</span>
-          <button type="button" disabled={busyId !== null} onClick={() => void handleDisconnectAccount()} className="text-red-200 shrink-0 disabled:opacity-50">Disconnect Google account</button>
+        <div className="rounded-xl border border-app-border bg-app-deep/60 px-3.5 py-2.5 text-xs text-app-text-soft flex flex-wrap items-center justify-between gap-2">
+          <span>Google services share sign-in. Enable each separately. Read access only.</span>
+          <button
+            type="button"
+            disabled={busyId !== null}
+            onClick={() => void handleDisconnectAccount()}
+            className="text-red-200 hover:text-red-100 underline shrink-0 disabled:opacity-50"
+          >
+            Disconnect Google account
+          </button>
         </div>
       )}
-      {actionError && !selected && <p role="alert" className="text-xs text-red-200">{actionError}</p>}
       {notice && (
         <div
           role="status"
           className={`rounded-xl border px-4 py-2.5 text-xs ${
             notice.tone === "ok"
-              ? "border-[#2f7077]/60 bg-[#2f7077]/20 text-[#d6f0f2]"
+              ? "border-app-brand/60 bg-app-brand/20 text-app-text-soft"
               : notice.tone === "warn"
-                ? "border-[#fdd48e]/40 bg-[#fdd48e]/10 text-[#fdd48e]"
+                ? "border-app-accent/40 bg-app-accent/10 text-app-accent"
                 : "border-red-400/35 bg-red-500/15 text-red-200"
           }`}
         >
@@ -160,11 +181,11 @@ export function ToolsView({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-12 gap-y-2">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {connectors.map((c) => {
           const visual = TOOL_ICONS[c.connector_id] ?? {
             icon: Plug,
-            tileClass: "bg-[#2f7077]/25 text-[#fdd48e] border-[#2f7077]/50",
+            tileClass: "bg-app-brand/25 text-app-accent border-app-brand/50",
           };
           const Icon = visual.icon;
           const isConnected = c.status === "connected";
@@ -173,7 +194,7 @@ export function ToolsView({
           return (
             <div
               key={c.connector_id}
-              className="relative flex items-center gap-3.5 px-3 py-3 -mx-3 rounded-xl hover:bg-[#132642]/75 transition"
+              className="relative flex items-center gap-3.5 px-3.5 py-3 rounded-2xl border border-app-border bg-app-surface/65 hover:bg-app-surface hover:border-app-brand/70 transition"
             >
               <div
                 className={`h-10 w-10 rounded-xl border flex items-center justify-center shrink-0 ${visual.tileClass}`}
@@ -190,10 +211,10 @@ export function ToolsView({
                 }}
                 className="min-w-0 flex-1 text-left"
               >
-                <div className="text-sm font-medium text-[#f3f6fa] truncate">
+                <div className="text-sm font-medium text-app-text truncate">
                   {c.display_name}
                 </div>
-                <div className="text-xs text-[#8fa7c7] truncate">{c.description}</div>
+                <div className="text-xs text-app-text-muted truncate">{c.description}</div>
               </button>
 
               {isConnected ? (
@@ -203,7 +224,7 @@ export function ToolsView({
                     onClick={() => setMenuId(menuOpen ? null : c.connector_id)}
                     aria-label={`${c.display_name} options`}
                     title="Connected"
-                    className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#9cb2ce] hover:text-[#fdd48e] hover:bg-[#0a1629]/70 transition"
+                    className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-app-text-soft hover:text-app-accent hover:bg-app-deep/70 transition"
                   >
                     <MoreHorizontal className="h-4.5 w-4.5" />
                   </button>
@@ -215,14 +236,14 @@ export function ToolsView({
                         onClick={() => setMenuId(null)}
                         aria-hidden="true"
                       />
-                      <div className="absolute right-0 mt-1 w-36 z-20 rounded-xl border border-[#213a5e] bg-[#0a1629] p-1 shadow-xl">
+                      <div className="absolute right-0 mt-1 w-36 z-20 rounded-xl border border-app-border bg-app-deep p-1 shadow-xl">
                         <button
                           type="button"
                           onClick={() => {
                             setMenuId(null);
                             setSelected(c);
                           }}
-                          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[#d6e2f0] hover:bg-[#132642] transition"
+                          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-app-text-soft hover:bg-app-surface transition"
                         >
                           <Info className="h-3.5 w-3.5" />
                           Details
@@ -249,7 +270,7 @@ export function ToolsView({
                   }}
                   aria-label={`Connect ${c.display_name}`}
                   title="Connect"
-                  className="h-8 w-8 shrink-0 rounded-lg inline-flex items-center justify-center text-[#9cb2ce] hover:text-[#fdd48e] hover:bg-[#0a1629]/70 transition"
+                  className="h-8 w-8 shrink-0 rounded-lg inline-flex items-center justify-center text-app-text-soft hover:text-app-accent hover:bg-app-deep/70 transition"
                 >
                   <Plus className="h-4.5 w-4.5" />
                 </button>
@@ -263,7 +284,7 @@ export function ToolsView({
       {selected && (
         <div className="fixed inset-0 z-40 flex items-center justify-center p-4">
           <div
-            className="absolute inset-0 bg-[#050b16]/75"
+            className="absolute inset-0 bg-app-scrim/75"
             onClick={() => setSelected(null)}
             aria-hidden="true"
           />
@@ -271,29 +292,29 @@ export function ToolsView({
             role="dialog"
             aria-modal="true"
             aria-label={selected.display_name}
-            className="relative z-10 w-full max-w-md rounded-2xl border border-[#213a5e] bg-[#0a1629] p-6 space-y-4 shadow-2xl"
+            className="relative z-10 w-full max-w-md rounded-2xl border border-app-border bg-app-deep p-6 space-y-4 shadow-2xl"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-semibold text-[#f3f6fa]">{selected.display_name}</h3>
-                <p className="text-xs text-[#8fa7c7] mt-0.5">{selected.description}</p>
+                <h3 className="text-base font-semibold text-app-text">{selected.display_name}</h3>
+                <p className="text-xs text-app-text-muted mt-0.5">{selected.description}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setSelected(null)}
                 aria-label="Close"
-                className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#8fa7c7] hover:text-[#f3f6fa] hover:bg-[#132642] transition"
+                className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-app-text-muted hover:text-app-text hover:bg-app-surface transition"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="text-xs text-[#9cb2ce] leading-relaxed border-t border-b border-[#213a5e] py-4 space-y-2">
+            <div className="text-xs text-app-text-soft leading-relaxed border-t border-b border-app-border py-4 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-[#6f89ab]">Status</span>
+                <span className="text-app-text-muted">Status</span>
                 <span
                   className={`font-medium ${
-                    selected.status === "connected" ? "text-[#fdd48e]" : "text-[#d6e2f0]"
+                    selected.status === "connected" ? "text-app-accent" : "text-app-text-soft"
                   }`}
                 >
                   {selected.status === "connected" ? "Connected" : "Not connected"}
@@ -301,11 +322,20 @@ export function ToolsView({
               </div>
               {selected.connected_account && (
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-[#6f89ab]">Account</span>
-                  <span className="text-[#d6e2f0] truncate">{selected.connected_account}</span>
+                  <span className="text-app-text-muted">Account</span>
+                  <span className="text-app-text-soft truncate">{selected.connected_account}</span>
                 </div>
               )}
-              <p className="pt-1 text-[#9cb2ce]">{selected.setup_hint}</p>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-app-text-muted">Life Agent reads</span>
+                <span>{selected.agent_access_enabled ? "Enabled" : "Off"}</span>
+              </div>
+              {selected.agent_access_enabled && selected.agent_model_supports_tools === false && (
+                <p>Choose a connected AI model to use these tools in chat.</p>
+              )}
+              {selected.agent_blocked_by_privacy && <p>Agent reads are blocked by the current privacy mode.</p>}
+              <p>Writes are unavailable on this connection.</p>
+              <p className="pt-1 text-app-text-soft">{selected.setup_hint}</p>
               {selected.last_error && <p className="text-amber-200">This connection needs verification. Check that its API and MCP service are enabled in Google Cloud, then retry Connect.</p>}
             </div>
 
@@ -318,16 +348,41 @@ export function ToolsView({
               </div>
             )}
 
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {selected.status === "connected" && ((selected.agent_available_read_tools ?? 0) > 0 || selected.agent_access_enabled) && (
+                <button
+                  type="button"
+                  disabled={busyId !== null || (!!selected.agent_blocked_by_privacy && !selected.agent_access_enabled)}
+                  onClick={() => void handleAgentAccess(selected.connector_id, !selected.agent_access_enabled)}
+                  className="min-h-[40px] rounded-xl px-3 text-xs font-medium text-app-accent hover:bg-app-surface disabled:opacity-50"
+                >
+                  {selected.agent_access_enabled ? "Disable agent reads" : "Enable agent reads"}
+                </button>
+              )}
+              {selected.agent_access_enabled && !selected.agent_blocked_by_privacy &&
+                (selected.agent_read_tools?.length ?? 0) < (selected.agent_available_read_tools ?? 0) && (
+                <button type="button" disabled={busyId !== null}
+                  onClick={() => void handleAgentAccess(selected.connector_id, true)}
+                  className="min-h-[40px] rounded-xl px-3 text-xs font-medium text-app-accent hover:bg-app-surface disabled:opacity-50">
+                  Update agent reads
+                </button>
+              )}
               {selected.status === "connected" && selected.connect_available && (
-                <button type="button" disabled={busyId !== null} onClick={() => void handleConnect(selected.connector_id)} className="text-xs text-[#fdd48e] disabled:opacity-50">Verify connection</button>
+                <button
+                  type="button"
+                  disabled={busyId !== null}
+                  onClick={() => void handleConnect(selected.connector_id)}
+                  className="min-h-[40px] rounded-xl px-3 text-xs font-medium text-app-accent hover:bg-app-surface disabled:opacity-50 transition"
+                >
+                  Verify connection
+                </button>
               )}
               {selected.status === "connected" ? (
                 <button
                   type="button"
                   disabled={busyId === selected.connector_id}
                   onClick={() => void handleDisconnect(selected.connector_id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/35 bg-red-500/15 hover:bg-red-500/25 disabled:opacity-50 px-3.5 py-2 text-xs font-medium text-red-200 transition"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-red-400/35 bg-red-500/15 hover:bg-red-500/25 disabled:opacity-50 px-3.5 text-xs font-medium text-red-200 transition"
                 >
                   <Unplug className="h-3.5 w-3.5" />
                   Disconnect
@@ -338,9 +393,9 @@ export function ToolsView({
                     type="button"
                     disabled={busyId === selected.connector_id}
                     onClick={() => void handleConnect(selected.connector_id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#fdd48e] hover:bg-[#fce0ad] disabled:opacity-60 px-3.5 py-2 text-xs font-semibold text-[#0e1e37] transition"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-app-accent hover:bg-app-accent-hover disabled:opacity-60 px-4 text-xs font-semibold text-app-accent-ink transition"
                   >
-                    {busyId === selected.connector_id ? "Opening Google..." : `Connect ${selected.display_name}`}
+                    {busyId === selected.connector_id ? "Connecting..." : `Connect ${selected.display_name}`}
                   </button>
                 )
               )}
@@ -350,7 +405,7 @@ export function ToolsView({
                   setActionError(null);
                   setSelected(null);
                 }}
-                className="rounded-lg bg-[#2f7077]/40 hover:bg-[#2f7077]/60 border border-[#2f7077] px-4 py-2 text-xs font-medium text-[#f3f6fa] transition"
+                className="min-h-[40px] rounded-xl bg-app-brand/40 hover:bg-app-brand/60 border border-app-brand px-4 text-xs font-medium text-app-text transition"
               >
                 Done
               </button>

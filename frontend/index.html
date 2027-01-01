@@ -1,11 +1,20 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Agent Platform</title>
+    <script>
+      try {
+        var t = localStorage.getItem("agent_platform_theme");
+        if (t === "light") {
+          document.documentElement.dataset.theme = "light";
+          document.documentElement.classList.remove("dark");
+        }
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-[#0e1e37] text-[#f3f6fa] antialiased">
+  <body class="bg-app-base text-app-text antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

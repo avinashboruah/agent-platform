@@ -24,25 +24,25 @@ export function LoginScreen({ onLogin, error }: LoginScreenProps) {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#0e1e37] px-4">
-      <div className="w-full max-w-md rounded-2xl border border-[#213a5e] bg-[#0a1629] p-7 shadow-2xl">
+    <div className="min-h-screen flex items-center justify-center bg-app-base px-4">
+      <div className="w-full max-w-md rounded-2xl border border-app-border bg-app-deep p-7 shadow-2xl">
         <div className="flex items-center gap-3 mb-5">
-          <div className="h-10 w-10 rounded-xl bg-[#2f7077]/25 border border-[#2f7077]/55 flex items-center justify-center text-[#fdd48e]">
+          <div className="h-10 w-10 rounded-xl bg-app-brand/25 border border-app-brand/55 flex items-center justify-center text-app-accent">
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-[#f3f6fa]">Agent Platform</h1>
-            <p className="text-xs text-[#8fa7c7]">Local workspace · protected</p>
+            <h1 className="text-lg font-semibold text-app-text">Agent Platform</h1>
+            <p className="text-xs text-app-text-muted">Local workspace · protected</p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="access-token" className="block text-xs font-medium text-[#b9cde6] mb-1.5">
+            <label htmlFor="access-token" className="block text-xs font-medium text-app-text-soft mb-1.5">
               Access Token
             </label>
             <div className="relative">
-              <Lock className="h-4 w-4 text-[#6f89ab] absolute left-3 top-1/2 -translate-y-1/2" />
+              <Lock className="h-4 w-4 text-app-text-muted absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 id="access-token"
                 type="password"
@@ -51,7 +51,7 @@ export function LoginScreen({ onLogin, error }: LoginScreenProps) {
                 placeholder="Paste token from terminal"
                 autoComplete="off"
                 autoFocus
-                className="w-full rounded-lg border border-[#213a5e] bg-[#132642] pl-9 pr-3 py-2.5 text-sm text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-2 focus:ring-[#fdd48e]/60"
+                className="w-full rounded-xl border border-app-border bg-app-surface pl-9 pr-3 py-2.5 text-sm text-app-text placeholder:text-app-text-muted focus:outline-none focus:ring-2 focus:ring-app-accent/60"
               />
             </div>
           </div>
@@ -65,13 +65,13 @@ export function LoginScreen({ onLogin, error }: LoginScreenProps) {
           <button
             type="submit"
             disabled={busy || !token.trim()}
-            className="w-full rounded-lg bg-[#fdd48e] hover:bg-[#ffe0a8] disabled:opacity-50 disabled:cursor-not-allowed py-2.5 text-sm font-semibold text-[#0e1e37] transition"
+            className="w-full min-h-[42px] rounded-xl bg-app-accent hover:bg-app-accent-hover disabled:opacity-50 disabled:cursor-not-allowed py-2.5 text-sm font-semibold text-app-accent-ink transition"
           >
             {busy ? "Signing in..." : "Sign in"}
           </button>
         </form>
 
-        <p className="mt-5 text-[11px] leading-relaxed text-[#6f89ab]">
+        <p className="mt-5 text-[11px] leading-relaxed text-app-text-muted">
           Your token is exchanged for a secure session cookie and cleared immediately. API keys stay on your computer.
         </p>
       </div>

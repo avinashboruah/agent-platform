@@ -2,6 +2,9 @@ import type {
   ActivityReceipt,
   CalendarEventItem,
   CalendarResponse,
+  ConversationSettings,
+  ConversationSummary,
+  ConversationTurn,
   HostMeta,
   LifeRecordsResponse,
   McpConnector,
@@ -10,13 +13,13 @@ import type {
   ModelsOverview,
   PendingApproval,
   PresetsResponse,
+  ProfileAnswers,
   ProgressStep,
   ReminderItem,
-  ProfileAnswers,
-  UserProfile,
   RequestSubmitResponse,
   SkillItem,
   TaskItem,
+  UserProfile,
   VoiceTokenResponse,
 } from "./types";
 
@@ -30,14 +33,18 @@ export class ApiError extends Error {
 }
 
 export function createRequestKey(prefix = "web"): string {
-  const id = globalThis.crypto?.randomUUID?.()
-    ?? `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+  const id =
+    globalThis.crypto?.randomUUID?.() ??
+    `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
   return `${prefix}-${id}`;
 }
 
 export function browserTimezone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; }
-  catch { return "UTC"; }
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -56,35 +63,62 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+async function taskMutation<T>(url: string, init: RequestInit): Promise<T> {
+  const result = await requestJson<T & { status?: string; message?: string }>(url, init);
+  if (result.status === "awaiting_approval") {
+    throw new ApiError(202, result.message ?? "Approval required. Review Notifications.");
+  }
+  return result;
+}
+
 export const api = {
   getProfile() {
     return requestJson<UserProfile>("/api/profile", { cache: "no-store" });
   },
-  saveProfile(expectedRevision: number, action: "draft" | "confirm" | "skip", answers?: ProfileAnswers) {
+  saveProfile(
+    expectedRevision: number,
+    action: "draft" | "confirm" | "skip",
+    answers?: ProfileAnswers,
+  ) {
     return requestJson<UserProfile>("/api/profile", {
-      method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_revision: expectedRevision, action, answers: answers ?? null }),
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: expectedRevision,
+        action,
+        answers: answers ?? null,
+      }),
     });
   },
   clearProfile(expectedRevision: number) {
     return requestJson<UserProfile>("/api/profile", {
-      method: "DELETE", headers: { "Content-Type": "application/json" },
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ expected_revision: expectedRevision }),
     });
   },
   transcribeVoice(audio: Blob, signal: AbortSignal) {
     return requestJson<{ text: string; language: string }>("/api/speech/transcribe", {
-      method: "POST", headers: { "Content-Type": audio.type || "audio/webm" }, body: audio, signal,
+      method: "POST",
+      headers: { "Content-Type": audio.type || "audio/webm" },
+      body: audio,
+      signal,
     });
   },
   async playbackSpeech(text: string, signal: AbortSignal): Promise<Blob> {
     const response = await fetch("/api/speech/playback", {
-      method: "POST", credentials: "same-origin", signal,
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }),
+      method: "POST",
+      credentials: "same-origin",
+      signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
     });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new ApiError(response.status, typeof data.detail === "string" ? data.detail : "Speech playback failed.");
+      throw new ApiError(
+        response.status,
+        typeof data.detail === "string" ? data.detail : "Speech playback failed.",
+      );
     }
     return response.blob();
   },
@@ -141,8 +175,25 @@ export const api = {
   getTasks() {
     return requestJson<{ tasks: TaskItem[] }>("/api/tasks");
   },
+  createTask(title: string, requestKey: string, timezone = browserTimezone()) {
+    return requestJson<{
+      status: "verified" | "awaiting_approval" | "denied" | "failed" | "blocked";
+      task_id?: string | null;
+      title?: string;
+      approval_id?: string | null;
+      revision?: number | null;
+      operation_id: string;
+      replayed: boolean;
+      message?: string;
+      detail?: string;
+    }>("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, timezone, request_key: requestKey }),
+    });
+  },
   updateTask(taskId: string, expectedVersion: number, title: string, notes?: string | null) {
-    return requestJson<TaskItem>(`/api/tasks/${encodeURIComponent(taskId)}`, {
+    return taskMutation<TaskItem>(`/api/tasks/${encodeURIComponent(taskId)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -153,7 +204,7 @@ export const api = {
     });
   },
   completeTask(taskId: string, expectedVersion: number) {
-    return requestJson<{ task_id: string; status: string; version: number }>(
+    return taskMutation<{ task_id: string; status: string; version: number }>(
       `/api/tasks/${encodeURIComponent(taskId)}/complete`,
       {
         method: "POST",
@@ -167,7 +218,7 @@ export const api = {
       expected_version: String(expectedVersion),
       confirmed: "true",
     }).toString();
-    return requestJson<{ task_id: string; deleted: boolean }>(
+    return taskMutation<{ task_id: string; deleted: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}?${qs}`,
       { method: "DELETE" },
     );
@@ -175,10 +226,21 @@ export const api = {
   getReminders() {
     return requestJson<{ reminders: ReminderItem[] }>("/api/reminders");
   },
-  createReminder(title: string, scheduledForIso: string, recurrence: "once" | "daily", requestKey: string, timezone = browserTimezone()) {
-    return requestJson<Pick<ReminderItem, "reminder_id" | "title" | "scheduled_for" | "recurrence" | "state"> & {
-      duplicate: boolean; replayed: boolean; message: string; operation_id: string;
-    }>("/api/reminders", {
+  createReminder(
+    title: string,
+    scheduledForIso: string,
+    recurrence: "once" | "daily",
+    requestKey: string,
+    timezone = browserTimezone(),
+  ) {
+    return requestJson<
+      Pick<ReminderItem, "reminder_id" | "title" | "scheduled_for" | "recurrence" | "state"> & {
+        duplicate: boolean;
+        replayed: boolean;
+        message: string;
+        operation_id: string;
+      }
+    >("/api/reminders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -193,6 +255,12 @@ export const api = {
   cancelReminder(reminderId: string) {
     return requestJson<{ reminder_id: string; state: string }>(
       `/api/reminders/${encodeURIComponent(reminderId)}/cancel`,
+      { method: "POST" },
+    );
+  },
+  dismissReminder(reminderId: string) {
+    return requestJson<{ reminder_id: string; archived_at: string | null }>(
+      `/api/reminders/${encodeURIComponent(reminderId)}/dismiss`,
       { method: "POST" },
     );
   },
@@ -223,11 +291,16 @@ export const api = {
       },
     );
   },
-  getCalendarEvents(date: string, timezone = "Asia/Kolkata") {
+  getCalendarEvents(date: string, timezone = browserTimezone()) {
     const qs = new URLSearchParams({ date, timezone }).toString();
     return requestJson<CalendarResponse>(`/api/calendar/events?${qs}`);
   },
-  createCalendarEvent(summary: string, startIso: string, endIso: string) {
+  createCalendarEvent(
+    summary: string,
+    startIso: string,
+    endIso: string,
+    timezone = browserTimezone(),
+  ) {
     return requestJson<{ event: CalendarEventItem }>("/api/calendar/events", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -235,7 +308,7 @@ export const api = {
         summary,
         start_iso: startIso,
         end_iso: endIso,
-        timezone: "Asia/Kolkata",
+        timezone,
         confirmed: true,
       }),
     });
@@ -264,6 +337,13 @@ export const api = {
   getConnectors() {
     return requestJson<{ connectors: McpConnector[] }>("/api/mcp/connectors");
   },
+  setAgentToolAccess(connectorId: string, enabled: boolean, agentId = "life-agent") {
+    return requestJson(`/api/mcp/connectors/${encodeURIComponent(connectorId)}/agent-access`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: agentId, enabled }),
+    });
+  },
   disconnectConnector(connectorId: string) {
     return requestJson<{ connector_id: string; status: string }>(
       `/api/mcp/connectors/${encodeURIComponent(connectorId)}/disconnect`,
@@ -271,9 +351,11 @@ export const api = {
     );
   },
   disconnectGoogleAccount() {
-    return requestJson<{ disconnected: boolean }>("/api/connections/google/disconnect", { method: "POST" });
+    return requestJson<{ disconnected: boolean }>("/api/connections/google/disconnect", {
+      method: "POST",
+    });
   },
-  connectGoogleService(connectorId: string) {
+  connectConnector(connectorId: string) {
     return requestJson<{ authorization_url: string | null; connected?: boolean }>(
       `/api/mcp/connectors/${encodeURIComponent(connectorId)}/connect`,
       {
@@ -296,7 +378,55 @@ export const api = {
       },
     );
   },
-  submitRequest(text: string, mode: "preview" | "execute", requestKey?: string, timezone = browserTimezone()) {
+  getConversationSettings() {
+    return requestJson<ConversationSettings>("/api/conversations/settings");
+  },
+  updateConversationSettings(persistenceEnabled: boolean) {
+    return requestJson<ConversationSettings>("/api/conversations/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ persistence_enabled: persistenceEnabled }),
+    });
+  },
+  listConversations(limit = 20, cursor?: string) {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (cursor) qs.set("cursor", cursor);
+    return requestJson<{
+      conversations: ConversationSummary[];
+      next_cursor: string | null;
+      retention_days: number;
+    }>(`/api/conversations?${qs.toString()}`);
+  },
+  createConversation(title?: string) {
+    return requestJson<ConversationSummary>("/api/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(title ? { title } : {}),
+    });
+  },
+  getConversation(conversationId: string, limit = 50, beforeSequence?: number) {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (beforeSequence !== undefined) qs.set("before_sequence", String(beforeSequence));
+    return requestJson<{
+      conversation: ConversationSummary;
+      turns: ConversationTurn[];
+      next_before_sequence: number | null;
+    }>(`/api/conversations/${encodeURIComponent(conversationId)}?${qs.toString()}`);
+  },
+  deleteConversation(conversationId: string) {
+    return requestJson<{
+      deleted: boolean;
+      conversation_id: string;
+      retained_separately: string[];
+    }>(`/api/conversations/${encodeURIComponent(conversationId)}`, { method: "DELETE" });
+  },
+  submitRequest(
+    text: string,
+    mode: "preview" | "execute",
+    requestKey?: string,
+    timezone = browserTimezone(),
+    conversationId?: string | null,
+  ) {
     return requestJson<RequestSubmitResponse>("/api/requests", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -306,6 +436,7 @@ export const api = {
         request_key: requestKey?.trim() || createRequestKey(),
         timezone,
         mode,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
       }),
     });
   },
@@ -315,6 +446,7 @@ export const api = {
     onStep: (step: ProgressStep) => void,
     requestKey?: string,
     timezone = browserTimezone(),
+    conversationId?: string | null,
   ): Promise<RequestSubmitResponse> {
     const res = await fetch("/api/requests/stream", {
       method: "POST",
@@ -323,10 +455,10 @@ export const api = {
       body: JSON.stringify({
         version: "1",
         text,
-        request_key:
-          requestKey?.trim() || createRequestKey(),
+        request_key: requestKey?.trim() || createRequestKey(),
         timezone,
         mode,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
       }),
     });
     if (!res.ok || !res.body) {
@@ -344,9 +476,7 @@ export const api = {
       const frames = buffer.split("\n\n");
       buffer = frames.pop() ?? "";
       for (const frame of frames) {
-        const dataLine = frame
-          .split("\n")
-          .find((line) => line.startsWith("data: "));
+        const dataLine = frame.split("\n").find((line) => line.startsWith("data: "));
         if (!dataLine) continue;
         const envelope = JSON.parse(dataLine.slice(6)) as {
           type: string;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Settings } from "lucide-react";
-import { api } from "../api";
-import type { ModelsOverview } from "../types";
+import { api } from "../shared/api";
+import type { ModelsOverview } from "../shared/types";
 
 interface ModelPickerProps {
   models: ModelsOverview | null;
@@ -83,16 +83,16 @@ export function ModelPicker({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-[#213a5e] bg-[#0e1e37] hover:border-[#2f7077] px-2.5 py-1 text-xs text-[#d6e2f0] transition max-w-[200px] sm:max-w-[240px]"
+        className="inline-flex items-center gap-1.5 rounded-xl border border-app-border bg-app-base hover:border-app-brand px-3 py-1.5 text-xs text-app-text-soft transition max-w-[200px] sm:max-w-[240px]"
       >
         <span className="truncate">{activeName}</span>
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8fa7c7]" />
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-app-text-muted" />
       </button>
 
       {open && (
         <div
           role="menu"
-          className="absolute right-0 bottom-full mb-2 w-72 z-30 rounded-xl border border-[#213a5e] bg-[#0a1629] shadow-2xl overflow-hidden"
+          className="absolute right-0 bottom-full mb-2 w-72 z-30 rounded-xl border border-app-border bg-app-deep shadow-2xl overflow-hidden"
         >
           <div className="max-h-72 overflow-y-auto p-1.5 space-y-2">
             {connected.map((provider) => {
@@ -101,7 +101,7 @@ export function ModelPicker({
                 : provider.models;
               return (
                 <div key={provider.id} className="space-y-0.5">
-                  <div className="px-2.5 py-1 text-[11px] font-medium text-[#6f89ab]">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-app-text-muted">
                     {provider.name}
                   </div>
                   {options.map((modelId) => {
@@ -115,8 +115,8 @@ export function ModelPicker({
                         onClick={() => void choose(provider.id, modelId)}
                         className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition ${
                           isActive
-                            ? "bg-[#2f7077]/30 text-[#fdd48e]"
-                            : "text-[#d6e2f0] hover:bg-[#132642]"
+                            ? "bg-app-brand/30 text-app-accent"
+                            : "text-app-text-soft hover:bg-app-surface"
                         }`}
                       >
                         <span className="truncate">{modelId}</span>
@@ -128,14 +128,14 @@ export function ModelPicker({
               );
             })}
 
-            <div className="space-y-0.5 pt-1 border-t border-[#213a5e]">
+            <div className="space-y-0.5 pt-1 border-t border-app-border">
               <button
                 type="button"
                 onClick={() => void choose("offline", "Offline test model")}
                 className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition ${
                   activeProvider === "offline"
-                    ? "bg-[#2f7077]/30 text-[#fdd48e]"
-                    : "text-[#9cb2ce] hover:bg-[#132642]"
+                    ? "bg-app-brand/30 text-app-accent"
+                    : "text-app-text-soft hover:bg-app-surface"
                 }`}
               >
                 <span>Offline test model</span>
@@ -145,13 +145,13 @@ export function ModelPicker({
           </div>
 
           {connected.length > 0 && (
-            <div className="p-2 border-t border-[#213a5e] bg-[#0e1e37]/50 space-y-1.5">
+            <div className="p-2 border-t border-app-border bg-app-base/50 space-y-1.5">
               <div className="flex gap-1.5">
                 <select
                   aria-label="Provider for custom model"
                   value={customProvider}
                   onChange={(e) => setCustomProvider(e.target.value)}
-                  className="rounded-md border border-[#213a5e] bg-[#132642] px-1.5 py-1 text-[11px] text-[#d6e2f0] focus:outline-none"
+                  className="rounded-md border border-app-border bg-app-surface px-1.5 py-1 text-[11px] text-app-text-soft focus:outline-none"
                 >
                   {connected.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -170,7 +170,7 @@ export function ModelPicker({
                       void choose(customProvider || connected[0].id, customModel.trim());
                     }
                   }}
-                  className="flex-1 min-w-0 rounded-md border border-[#213a5e] bg-[#132642] px-2 py-1 text-[11px] text-[#f3f6fa] placeholder:text-[#6f89ab] focus:outline-none focus:ring-1 focus:ring-[#fdd48e]/60"
+                  className="flex-1 min-w-0 rounded-md border border-app-border bg-app-surface px-2 py-1 text-[11px] text-app-text placeholder:text-app-text-muted focus:outline-none focus:ring-1 focus:ring-app-accent/60"
                 />
                 <button
                   type="button"
@@ -178,7 +178,7 @@ export function ModelPicker({
                   onClick={() =>
                     void choose(customProvider || connected[0].id, customModel.trim())
                   }
-                  className="rounded-md bg-[#2f7077]/40 hover:bg-[#2f7077]/65 disabled:opacity-40 px-2 py-1 text-[11px] text-[#f3f6fa]"
+                  className="rounded-md bg-app-brand/40 hover:bg-app-brand/65 disabled:opacity-40 px-2 py-1 text-[11px] text-app-text"
                 >
                   Use
                 </button>
@@ -193,7 +193,7 @@ export function ModelPicker({
               setOpen(false);
               onOpenSettings();
             }}
-            className="w-full flex items-center gap-2 px-3 py-2 border-t border-[#213a5e] text-xs text-[#9cb2ce] hover:text-[#fdd48e] hover:bg-[#132642] transition"
+            className="w-full flex items-center gap-2 px-3 py-2 border-t border-app-border text-xs text-app-text-soft hover:text-app-accent hover:bg-app-surface transition"
           >
             <Settings className="h-3.5 w-3.5" />
             Manage providers in Settings

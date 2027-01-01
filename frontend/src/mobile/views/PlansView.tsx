@@ -1,0 +1,278 @@
+import { AlertTriangle, Bell, ChevronDown, ChevronRight, Plus, Repeat, Target, X } from "lucide-react";
+import { browserTimezone } from "../../shared/api";
+import { usePlansController } from "../../shared/hooks/usePlansController";
+import type { ReminderItem } from "../../shared/types";
+import {
+  canCancelReminder,
+  canDismissReminder,
+  formatReminderStatus,
+  reminderCancelNote,
+} from "../../shared/utils/reminders";
+
+interface MobilePlansViewProps {
+  reminders: ReminderItem[];
+  onRefresh?: () => Promise<void>;
+}
+
+export function MobilePlansView({ reminders, onRefresh }: MobilePlansViewProps) {
+  const plans = usePlansController(reminders, onRefresh);
+
+  function renderReminderRow(r: ReminderItem) {
+    const isCancelled = r.state === "cancelled" || r.notification_status === "cancelled";
+    const cancelNote = reminderCancelNote(r);
+    const showCancel = canCancelReminder(r);
+    const showDismiss = canDismissReminder(r);
+    const cancelLabel =
+      r.recurrence === "daily" ? "Stop future occurrences" : "Cancel reminder";
+    return (
+      <li key={r.reminder_id} className="py-3 flex items-start justify-between gap-2.5">
+        <div className="min-w-0">
+          <div
+            className={`text-sm ${isCancelled ? "text-app-text-muted line-through" : "text-app-text"}`}
+          >
+            {r.title}
+          </div>
+          <div className="text-xs text-app-text-muted tabular-nums mt-0.5">
+            {r.local_time} · {r.recurrence}
+          </div>
+          <div className="text-xs text-app-text-muted mt-0.5">{formatReminderStatus(r)}</div>
+          {cancelNote && <div className="text-[11px] text-app-accent/90 mt-0.5">{cancelNote}</div>}
+          {r.duplicate_of && (
+            <div className="text-[11px] text-app-text-muted mt-0.5">
+              Duplicate copy archived; the original reminder is kept.
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {showDismiss && (
+            <button
+              type="button"
+              onClick={() => void plans.handleDismissReminder(r.reminder_id)}
+              className="min-h-[36px] rounded-lg border border-app-border px-2.5 text-xs font-medium text-app-text-soft active:border-app-brand"
+            >
+              Dismiss
+            </button>
+          )}
+          {showCancel && (
+            <button
+              type="button"
+              onClick={() => void plans.handleCancelReminder(r.reminder_id)}
+              aria-label={cancelLabel}
+              className="h-10 w-10 rounded-lg inline-flex items-center justify-center text-app-text-muted active:text-red-300 active:bg-red-500/10 shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </li>
+    );
+  }
+
+  return (
+    <div className="px-4 py-5 space-y-8">
+      {plans.error && (
+        <div className="rounded-lg border border-red-400/35 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+          {plans.error}
+        </div>
+      )}
+
+      <section className="space-y-3.5">
+        <div className="flex items-center gap-2">
+          <Bell className="h-4 w-4 text-app-accent" />
+          <h2 className="text-sm font-semibold text-app-text">Reminders</h2>
+        </div>
+
+        <p className="text-xs text-app-text-muted">
+          Times use your device&apos;s time zone: {browserTimezone()}.
+        </p>
+        <form onSubmit={(e) => void plans.handleAddReminder(e)} className="space-y-2">
+          <input
+            type="text"
+            value={plans.remTitle}
+            onChange={(e) => plans.setRemTitle(e.target.value)}
+            placeholder="Workout in 10 minutes"
+            className="w-full h-11 rounded-xl border border-app-border bg-app-surface px-3.5 text-sm text-app-text placeholder:text-app-text-muted"
+          />
+          <div className="flex gap-2">
+            <input
+              type="datetime-local"
+              value={plans.remWhen}
+              onChange={(e) => plans.setRemWhen(e.target.value)}
+              className="flex-1 min-w-0 h-11 rounded-xl border border-app-border bg-app-surface px-3 text-xs text-app-text"
+            />
+            <select
+              value={plans.remRecurrence}
+              onChange={(e) =>
+                plans.setRemRecurrence(e.target.value === "daily" ? "daily" : "once")
+              }
+              className="h-11 rounded-xl border border-app-border bg-app-surface px-3 text-xs text-app-text"
+            >
+              <option value="once">Once</option>
+              <option value="daily">Daily</option>
+            </select>
+          </div>
+          <button
+            type="submit"
+            disabled={!plans.remTitle.trim() || plans.addingReminder}
+            className="w-full h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-app-accent disabled:opacity-50 text-xs font-semibold text-app-accent-ink"
+          >
+            <Plus className="h-4 w-4" />
+            {plans.addingReminder ? "Saving…" : "Add"}
+          </button>
+        </form>
+        {plans.reminderNotice && <p className="text-xs text-app-accent">{plans.reminderNotice}</p>}
+
+        {plans.attentionReminders.length > 0 && (
+          <div className="space-y-2 rounded-xl border border-app-accent/35 bg-app-accent/5 px-3.5 py-3">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-app-accent">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>Needs attention ({plans.attentionReminders.length})</span>
+            </div>
+            <ul className="divide-y divide-app-accent/15">
+              {plans.attentionReminders.map(renderReminderRow)}
+            </ul>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-app-text-soft">
+            Upcoming{plans.upcomingReminders.length > 0 ? ` (${plans.upcomingReminders.length})` : ""}
+          </div>
+          {plans.upcomingReminders.length === 0 ? (
+            <p className="py-5 text-xs text-app-text-muted border-t border-b border-app-border">
+              No upcoming reminders scheduled.
+            </p>
+          ) : (
+            <ul className="divide-y divide-app-border border-t border-b border-app-border">
+              {plans.upcomingReminders.map(renderReminderRow)}
+            </ul>
+          )}
+        </div>
+
+        {plans.pastReminders.length > 0 && (
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => plans.setPastOpen((open) => !open)}
+              aria-expanded={plans.pastOpen}
+              className="min-h-[36px] inline-flex items-center gap-1.5 text-xs font-medium text-app-text-muted"
+            >
+              {plans.pastOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <span>Sent &amp; past ({plans.pastReminders.length})</span>
+            </button>
+            {plans.pastOpen && (
+              <ul className="divide-y divide-app-border border-t border-b border-app-border">
+                {plans.pastReminders.map(renderReminderRow)}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-3.5">
+        <div className="flex items-center gap-2">
+          <Target className="h-4 w-4 text-app-accent" />
+          <h2 className="text-sm font-semibold text-app-text">Goals</h2>
+        </div>
+
+        <form onSubmit={(e) => void plans.handleAddGoal(e)} className="flex gap-2">
+          <input
+            type="text"
+            value={plans.goalTitle}
+            onChange={(e) => plans.setGoalTitle(e.target.value)}
+            placeholder="Land a Python developer role"
+            className="flex-1 min-w-0 h-11 rounded-xl border border-app-border bg-app-surface px-3.5 text-sm text-app-text placeholder:text-app-text-muted"
+          />
+          <button
+            type="submit"
+            disabled={!plans.goalTitle.trim()}
+            className="h-11 px-4 shrink-0 inline-flex items-center gap-1 rounded-xl bg-app-brand/40 border border-app-brand disabled:opacity-50 text-xs font-medium text-app-text"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add
+          </button>
+        </form>
+
+        {plans.goals.length === 0 ? (
+          <p className="py-5 text-xs text-app-text-muted border-t border-b border-app-border">
+            No goals added yet.
+          </p>
+        ) : (
+          <ul className="divide-y divide-app-border border-t border-b border-app-border">
+            {plans.goals.map((g) => (
+              <li key={g.goal_id} className="py-3 flex items-center justify-between gap-3">
+                <span className="text-sm text-app-text">{g.title}</span>
+                <span className="text-xs text-app-text-muted capitalize shrink-0">{g.status}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="space-y-3.5">
+        <div className="flex items-center gap-2">
+          <Repeat className="h-4 w-4 text-app-accent" />
+          <h2 className="text-sm font-semibold text-app-text">Daily routines</h2>
+        </div>
+
+        <form onSubmit={(e) => void plans.handleAddRoutine(e)} className="flex gap-2">
+          <input
+            type="text"
+            value={plans.routineTitle}
+            onChange={(e) => plans.setRoutineTitle(e.target.value)}
+            placeholder="Evening workout"
+            className="flex-1 min-w-0 h-11 rounded-xl border border-app-border bg-app-surface px-3.5 text-sm text-app-text placeholder:text-app-text-muted"
+          />
+          <button
+            type="submit"
+            disabled={!plans.routineTitle.trim()}
+            className="h-11 px-4 shrink-0 inline-flex items-center gap-1 rounded-xl bg-app-brand/40 border border-app-brand disabled:opacity-50 text-xs font-medium text-app-text"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add
+          </button>
+        </form>
+
+        {plans.routines.length === 0 ? (
+          <p className="py-5 text-xs text-app-text-muted border-t border-b border-app-border">
+            No daily routines yet.
+          </p>
+        ) : (
+          <ul className="divide-y divide-app-border border-t border-b border-app-border">
+            {plans.routines.map((rt) => {
+              const status = plans.todayCheckinFor(rt.routine_id);
+              return (
+                <li key={rt.routine_id} className="py-3 space-y-2.5">
+                  <div>
+                    <div className="text-sm text-app-text">{rt.title}</div>
+                    <div className="text-xs text-app-text-muted capitalize">{rt.cadence}</div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(["done", "skipped", "missed"] as const).map((choice) => (
+                      <button
+                        key={choice}
+                        type="button"
+                        onClick={() => void plans.handleCheckin(rt.routine_id, choice)}
+                        className={`min-h-[38px] rounded-lg text-xs capitalize border transition ${
+                          status === choice
+                            ? "bg-app-accent border-app-accent text-app-accent-ink font-semibold"
+                            : "bg-app-surface border-app-border text-app-text-soft"
+                        }`}
+                      >
+                        {choice}
+                      </button>
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
