@@ -12,7 +12,11 @@ from starlette.concurrency import run_in_threadpool
 from agent_platform.host.connections.contracts import ConnectionServiceError, PendingOAuth
 from agent_platform.host.connections.service import OAuthConnectionService
 from agent_platform.host.connections.workspace_catalog import IDENTITY_SCOPES, WORKSPACE_SERVICES
-from agent_platform.host.mcp.workspace import WorkspaceMcpClient, WorkspaceMcpError
+from agent_platform.host.mcp.workspace import (
+    WorkspaceBindingChangedError,
+    WorkspaceMcpClient,
+    WorkspaceMcpError,
+)
 from agent_platform.host.storage.schema import workspace_services
 
 
@@ -175,11 +179,25 @@ class WorkspaceConnections:
             return await self.mcp.request(
                 connector_id, token, tool=tool, arguments=arguments, expected_hash=binding["hash"]
             )
-        except WorkspaceMcpError:
+        except WorkspaceBindingChangedError:
             self._save(
                 tenant_id, user_id, connector_id, bindings_json="{}", last_error="read_failed"
             )
             raise
+
+    def agent_read_bindings(
+        self, tenant_id: str, user_id: str, connector_id: str
+    ) -> dict[str, Any]:
+        """Return pinned read schemas only for this owner's verified enabled service."""
+        if self.status(tenant_id, user_id, connector_id)["status"] != "connected":
+            return {}
+        row = self._row(tenant_id, user_id, connector_id)
+        bindings = json.loads(row["bindings_json"]) if row else {}
+        return {
+            name: value
+            for name, value in bindings.items()
+            if name in WORKSPACE_SERVICES[connector_id].read_tools
+        }
 
     def enable(self, tenant_id: str, user_id: str, connector_id: str) -> None:
         self._save(

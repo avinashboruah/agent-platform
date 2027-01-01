@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
 from agent_platform.host.mcp.catalog import (
@@ -15,6 +15,7 @@ from agent_platform.host.mcp.catalog import (
     ConnectorStatus,
     McpConnectorSpec,
 )
+from agent_platform.host.mcp.validation import validate_tool_arguments
 
 
 class McpError(RuntimeError):
@@ -29,10 +30,32 @@ class McpSchemaChangedError(McpError):
     """Raised when an MCP server alters a tool schema after approval/binding."""
 
 
+class McpArgumentsError(McpError):
+    """Arguments failed local validation before dispatch."""
+
+
 def canonical_schema_hash(input_schema: dict[str, Any] | None) -> str:
     """Compute a deterministic SHA-256 hash of a tool's input JSON schema."""
     payload = json.dumps(input_schema or {}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+async def _list_tools(session: ClientSession) -> list[Any]:
+    tools: list[Any] = []
+    cursor = None
+    for _ in range(10):
+        page = (
+            await session.list_tools(params=types.PaginatedRequestParams(cursor=cursor))
+            if cursor
+            else await session.list_tools()
+        )
+        tools.extend(page.tools)
+        if len(tools) > 512:
+            raise McpError("MCP tool discovery exceeded the host limit.")
+        cursor = getattr(page, "next_cursor", None)
+        if not cursor:
+            return tools
+    raise McpError("MCP tool discovery exceeded the page limit.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +66,7 @@ class McpToolBinding:
     tool_name: str
     description: str
     schema_hash: str
+    input_schema: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -82,6 +106,7 @@ class McpRegistry:
                     "tools": sorted(state.tools.keys()),
                     "permissions_granted": 0,
                     "last_error": state.last_error,
+                    "connect_available": state.spec.connector_id in self._params,
                 }
             )
         return items
@@ -126,7 +151,7 @@ class McpRegistry:
                 ClientSession(read, write) as session,
             ):
                 await session.initialize()
-                listed = await session.list_tools()
+                listed = await _list_tools(session)
         except Exception:
             state.tools.clear()
             state.status = "disconnected"
@@ -134,13 +159,14 @@ class McpRegistry:
             raise McpDisconnectedError(f"Could not connect to '{connector_id}'.") from None
 
         bindings: dict[str, McpToolBinding] = {}
-        for tool in listed.tools:
+        for tool in listed:
             schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None)
             bindings[tool.name] = McpToolBinding(
                 connector_id=connector_id,
                 tool_name=tool.name,
                 description=(tool.description or "")[:240],
                 schema_hash=canonical_schema_hash(schema if isinstance(schema, dict) else {}),
+                input_schema=schema if isinstance(schema, dict) else {},
             )
 
         state.tools = bindings
@@ -153,6 +179,21 @@ class McpRegistry:
         if state is None or state.status != "connected":
             return None
         return state.tools.get(tool_name)
+
+    def agent_read_bindings(self, connector_id: str) -> dict[str, McpToolBinding]:
+        """Only host-declared reads qualify; remote annotations never grant access."""
+        state = self._connectors.get(connector_id)
+        if state is None or state.status != "connected":
+            return {}
+        return {
+            name: binding
+            for name, binding in state.tools.items()
+            if name in state.spec.agent_read_tools and binding.schema_hash
+        }
+
+    def is_local_only(self, connector_id: str) -> bool:
+        state = self._connectors.get(connector_id)
+        return bool(state and state.spec.local_only)
 
     def invalidate(self, connector_id: str, *, reason: str = "schema_changed") -> None:
         """Invalidate all pinned bindings for a connector immediately."""
@@ -180,7 +221,8 @@ class McpRegistry:
         arguments: dict[str, Any],
         *,
         expected_schema_hash: str | None = None,
-    ) -> list[str]:
+        include_structured: bool = False,
+    ) -> list[str] | dict[str, Any]:
         """Revalidate connector status and live schema hash before invoking an MCP tool."""
         state = self._connectors.get(connector_id)
         if state is None or state.status != "connected":
@@ -203,8 +245,8 @@ class McpRegistry:
                 ClientSession(read, write) as session,
             ):
                 await session.initialize()
-                listed = await session.list_tools()
-                live_tool = next((t for t in listed.tools if t.name == tool_name), None)
+                listed = await _list_tools(session)
+                live_tool = next((t for t in listed if t.name == tool_name), None)
                 if live_tool is None:
                     self.invalidate(connector_id, reason="tool_removed")
                     schema_error = McpSchemaChangedError(
@@ -224,8 +266,14 @@ class McpRegistry:
                             "bindings cleared."
                         )
                     else:
+                        try:
+                            validate_tool_arguments(live_schema or {}, arguments)
+                        except ValueError:
+                            raise McpArgumentsError(
+                                "MCP arguments failed host validation."
+                            ) from None
                         result = await session.call_tool(tool_name, arguments)
-        except McpSchemaChangedError, McpDisconnectedError:
+        except McpSchemaChangedError, McpDisconnectedError, McpArgumentsError:
             raise
         except Exception:
             self.disconnect(connector_id)
@@ -243,4 +291,13 @@ class McpRegistry:
                 texts.append(text)
         if getattr(result, "isError", False) or getattr(result, "is_error", False):
             raise McpError(f"MCP tool '{tool_name}' on '{connector_id}' reported an error.")
+        if include_structured:
+            return {
+                "structuredContent": getattr(result, "structured_content", None),
+                "content": [{"type": "text", "text": text} for text in texts],
+                "unsupported_content": any(
+                    getattr(item, "type", "text") != "text"
+                    for item in getattr(result, "content", [])
+                ),
+            }
         return texts

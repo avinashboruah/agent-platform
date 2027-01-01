@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import threading
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -33,25 +35,38 @@ from agent_platform.adapters.speech.service import LocalSpeechWorker, SpeechBack
 from agent_platform.agents.life_agent.agent import TaskModel
 from agent_platform.host.api.auth import (
     SESSION_COOKIE_NAME,
+    LoginRateLimiter,
     SessionStore,
     authenticate_request,
     is_allowed_origin,
+    read_bounded_json,
     require_admin,
     require_json_and_origin,
     require_origin_only,
+    resolve_client_ip,
 )
+from agent_platform.host.api.conversation_routes import conversation_router
 from agent_platform.host.api.events import EventLog, format_sse
 from agent_platform.host.api.models_routes import models_router
 from agent_platform.host.api.presets import CURATED_PRESETS, PresetId, PresetStore, ToneMode
 from agent_platform.host.api.profile_routes import profile_router
 from agent_platform.host.api.speech import speech_router
+from agent_platform.host.api.tasks_routes import tasks_router
 from agent_platform.host.approvals.service import ApprovalDecision, cancel_operation
 from agent_platform.host.connections.contracts import ConnectionServiceError
 from agent_platform.host.connections.service import OAuthConnectionService
 from agent_platform.host.connections.workspace import WorkspaceConnections
 from agent_platform.host.connections.workspace_catalog import WORKSPACE_SERVICES
+from agent_platform.host.context.assembler import (
+    CALENDAR_TIMEOUT_SECONDS,
+    CalendarReadResult,
+    HostContextAssembler,
+)
+from agent_platform.host.conversations.retention import ConversationRetentionService
+from agent_platform.host.conversations.store import ConversationStore, TurnStatus
 from agent_platform.host.errors import HostError, NotFoundError, PermissionDeniedError
-from agent_platform.host.mcp.registry import McpRegistry
+from agent_platform.host.mcp.agent_tools import McpAgentTools
+from agent_platform.host.mcp.registry import McpError, McpRegistry
 from agent_platform.host.mcp.workspace import WorkspaceMcpClient, WorkspaceMcpError
 from agent_platform.host.memory.fake import MemoryProvider
 from agent_platform.host.memory.service import (
@@ -60,6 +75,7 @@ from agent_platform.host.memory.service import (
     HostMemoryService,
     MemoryBackendError,
 )
+from agent_platform.host.metrics import RequestMetricsStore
 from agent_platform.host.permissions.policy import evaluate_policy
 from agent_platform.host.profile.store import ProfileStore
 from agent_platform.host.runtime import (
@@ -69,7 +85,9 @@ from agent_platform.host.runtime import (
 )
 from agent_platform.host.scheduler.reminders import (
     ReminderRecord,
+    archive_finished_reminders,
     cancel_reminder,
+    dismiss_reminder,
     get_reminder,
     list_reminders,
     reminder_delivery_states,
@@ -87,15 +105,7 @@ from agent_platform.host.tools.life_records import (
     list_routines,
     record_habit_checkin,
 )
-from agent_platform.host.tools.tasks import (
-    CompleteTaskArgs,
-    DeleteTaskArgs,
-    UpdateTaskArgs,
-    complete_task_conn,
-    delete_task_conn,
-    list_tasks,
-    update_task_conn,
-)
+from agent_platform.shared.calendar_evidence import CalendarReadEvidence
 from agent_platform.shared.contracts import (
     ClientInput,
     HostContext,
@@ -162,6 +172,11 @@ class PresetUpdateBody(_StrictBody):
     tone: ToneMode = "default"
 
 
+class AgentToolAccessBody(_StrictBody):
+    agent_id: str = Field(default="life-agent", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+    enabled: bool
+
+
 class MemoryCreateBody(_StrictBody):
     text: str = Field(min_length=1, max_length=1000)
     owner_locked: bool = True
@@ -175,18 +190,6 @@ class MemoryReviseBody(_StrictBody):
 
 class MemoryRevokeShareBody(_StrictBody):
     target_agent_id: str = Field(min_length=1, max_length=128)
-
-
-class TaskUpdateBody(_StrictBody):
-    expected_version: int = Field(ge=1)
-    title: str | None = Field(default=None, min_length=1, max_length=200)
-    priority: int | None = Field(default=None, ge=1, le=5)
-    notes: str | None = Field(default=None, max_length=2000)
-    next_action: str | None = Field(default=None, max_length=300)
-
-
-class TaskCompleteBody(_StrictBody):
-    expected_version: int = Field(ge=1)
 
 
 class ReminderCreateBody(_StrictBody):
@@ -260,13 +263,20 @@ def create_app(
     google_connections: OAuthConnectionService | None = None,
     workspace_mcp: WorkspaceMcpClient | None = None,
     speech_backend: SpeechBackend | None = None,
+    max_concurrent_requests: int = 8,
+    trusted_proxies: frozenset[str] = frozenset(),
+    login_limiter: LoginRateLimiter | None = None,
+    max_request_ops: int = 500,
 ) -> FastAPI:
     """Create the local-first FastAPI host application."""
+    if max_concurrent_requests < 1:
+        raise ValueError("max_concurrent_requests must be >= 1")
     speech = speech_backend or LocalSpeechWorker.from_environment()
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         try:
+            await run_in_threadpool(conversation_retention.start)
             if notification_service is not None:
                 await run_in_threadpool(notification_service.start)
             yield
@@ -275,7 +285,13 @@ def create_app(
                 if notification_service is not None:
                     await run_in_threadpool(notification_service.stop)
             finally:
-                await speech.close()
+                try:
+                    await run_in_threadpool(conversation_retention.stop)
+                finally:
+                    try:
+                        await speech.close()
+                    finally:
+                        await run_in_threadpool(mem_svc.close)
 
     app = FastAPI(
         title="Agent Platform Host",
@@ -286,6 +302,18 @@ def create_app(
     )
     app.include_router(speech_router(speech, sessions, allowed_origins))
     app.include_router(profile_router(ProfileStore(engine), sessions, allowed_origins, clock))
+    conversation_store = ConversationStore(engine)
+    conversation_retention = ConversationRetentionService(conversation_store, clock)
+    app.include_router(conversation_router(conversation_store, sessions, allowed_origins, clock))
+    app.include_router(
+        tasks_router(
+            engine=engine,
+            sessions=sessions,
+            allowed_origins=allowed_origins,
+            clock=clock,
+            privacy_policy=privacy_policy,
+        )
+    )
     model_store = ModelSettingsStore(checkpoints_path.parent / "model_settings.json")
     app.include_router(
         models_router(
@@ -301,18 +329,298 @@ def create_app(
         if google_connections
         else None
     )
-    skill_mgr = skills or SkillManager(allowlist={})
+
+    def _fetch_calendar_for_context(req: Any, target_date: str, tz_name: str) -> CalendarReadResult:
+        if workspace is None:
+            return CalendarReadResult(
+                status="not_connected",
+                date=target_date,
+                timezone=tz_name,
+                note="Google Calendar is not configured on this host.",
+            )
+        cal_status = workspace.status(req.tenant_id, req.user_id, "google-calendar")["status"]
+        if cal_status == "disconnected":
+            return CalendarReadResult(
+                status="not_connected",
+                date=target_date,
+                timezone=tz_name,
+                note="Google Calendar is not connected. Do not assume free time.",
+            )
+        if cal_status == "invalidated":
+            return CalendarReadResult(
+                status="unavailable",
+                date=target_date,
+                timezone=tz_name,
+                note=("Google Calendar needs re-verification in Tools. Do not assume free time."),
+            )
+        binding = agent_tool_gateway.bindings(req.tenant_id, req.user_id, "google-calendar").get(
+            "list_events"
+        )
+        if binding is None or not agent_tool_gateway.allowed(
+            req, "google-calendar", "list_events", binding
+        ):
+            return CalendarReadResult(
+                status="blocked_by_permission",
+                date=target_date,
+                timezone=tz_name,
+                note="Enable agent read access for Calendar in Tools.",
+            )
+        from agent_platform.adapters.calendar.workspace_calendar import read_calendar_day
+
+        payload = asyncio.run(
+            asyncio.wait_for(
+                read_calendar_day(workspace, req.tenant_id, req.user_id, target_date, tz_name),
+                timeout=CALENDAR_TIMEOUT_SECONDS,
+            )
+        )
+        return CalendarReadResult(
+            status="ok",
+            date=target_date,
+            timezone=tz_name,
+            events=tuple(payload.get("events", ())),
+        )
+
+    context_assembler = HostContextAssembler(
+        engine=engine,
+        calendar_fetcher=_fetch_calendar_for_context if workspace is not None else None,
+        clock=clock,
+    )
+    skill_mgr = skills or SkillManager.from_environment()
     skill_store = SkillCatalogStore(engine)
     decision_router = GeminiDecisionRouter() if privacy_policy == "cloud_allowed" else None
     mcp_mgr = mcp_registry or McpRegistry()
+    agent_tool_gateway = McpAgentTools(engine, workspace=workspace, registry=mcp_mgr)
     mem_svc = memory_service or HostMemoryService(
         backend=FakeMemoryBackend(),
         journal=DeletionJournal(checkpoints_path.parent / "deletion_journal.json"),
         engine=engine,
     )
-    events = event_log or EventLog()
-    preset_store = presets or PresetStore()
-    request_ops: dict[tuple[str, str, str], str] = {}
+    memory_mode = mem_svc.mode
+    if memory is None:
+        from agent_platform.host.memory.mem0_backend import HostMemoryRecallAdapter
+
+        memory = HostMemoryRecallAdapter(mem_svc)
+    events = event_log or EventLog(clock=clock)
+    metrics_store = RequestMetricsStore()
+    auth_limiter = login_limiter or LoginRateLimiter(clock=clock)
+    preset_store = presets or PresetStore(engine)
+    request_ops: OrderedDict[tuple[str, str, str], str] = OrderedDict()
+    request_ops_lock = threading.Lock()
+    request_admission = threading.BoundedSemaphore(max_concurrent_requests)
+
+    def _run_request_work(
+        *,
+        tenant_id: str,
+        user_id: str,
+        account_id: str,
+        host_req: Any,
+        conversation_id: str | None = None,
+        on_event: Callable[[dict[str, object]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Execute one blocking host request off the event loop and release its slot."""
+        claimed_turn_id: str | None = None
+        claimed_claim_id: str | None = None
+        claimed_turn_seq: int | None = None
+        calendar_read: CalendarReadEvidence | None = None
+        used_external_tools = False
+
+        def capture_external_context() -> None:
+            nonlocal used_external_tools
+            used_external_tools = True
+
+        def capture_calendar_read(evidence: CalendarReadEvidence) -> None:
+            nonlocal calendar_read
+            calendar_read = evidence
+
+        try:
+            if conversation_id is not None:
+                conv_settings = conversation_store.get_settings(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    account_id=account_id,
+                )
+                if not conv_settings["persistence_enabled"]:
+                    raise HostError(
+                        "Chat saving is turned off. Start a temporary chat or turn saving back on."
+                    )
+                claim = conversation_store.claim_turn(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    account_id=account_id,
+                    agent_id=host_req.agent_id,
+                    conversation_id=conversation_id,
+                    request_key=host_req.request_key,
+                    request_id=host_req.request_id,
+                    text=host_req.text,
+                    mode=host_req.mode,
+                    source=host_req.source,
+                    privacy_policy=host_req.privacy_policy,
+                    now=clock(),
+                )
+                if claim.status == "existing":
+                    t = claim.turn
+                    return {
+                        "request_id": t.request_id,
+                        "conversation_id": t.conversation_id,
+                        "turn_id": t.turn_id,
+                        "turn_deleted": False,
+                        "approval_id": t.approval_id,
+                        "revision": t.approval_revision,
+                        "replayed": True,
+                        "used_skill": t.used_skill,
+                        "suggested_tasks": list(t.suggested_tasks),
+                        "suggested_reminders": list(t.suggested_reminders),
+                        "result": {
+                            "request_id": t.request_id,
+                            "status": "completed" if t.status == "completed" else t.status,
+                            "reply": t.assistant_reply or "",
+                            "proposals": [],
+                            "receipts": [],
+                            "unresolved": (
+                                ["Awaiting explicit user approval."]
+                                if t.status == "awaiting_approval"
+                                else []
+                            ),
+                        },
+                        "_outcome": None,
+                    }
+                claimed_turn_id = claim.turn.turn_id
+                claimed_claim_id = claim.claim_id
+                claimed_turn_seq = claim.turn.sequence
+                if claimed_claim_id:
+                    conversation_store.mark_running(claimed_claim_id)
+
+            conversation_history: tuple[Any, ...] = ()
+            if conversation_id is not None and claimed_turn_id is not None and claimed_turn_seq:
+                try:
+                    conversation_history = conversation_store.get_context_exchanges(
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        account_id=account_id,
+                        agent_id=host_req.agent_id,
+                        conversation_id=conversation_id,
+                        before_sequence=claimed_turn_seq,
+                        privacy_policy=host_req.privacy_policy,
+                        now=clock(),
+                    )
+                except Exception:
+                    logging.getLogger(__name__).warning(
+                        "Conversation history unavailable; falling back to single-turn guidance."
+                    )
+                    conversation_history = ()
+
+            active_model = model_store.resolve_active_model(
+                tenant_id,
+                user_id,
+                fallback_model=model,
+                privacy_policy=privacy_policy,
+            )
+            outcome = run_life_agent_request(
+                engine=engine,
+                checkpoints_path=checkpoints_path,
+                request=host_req,
+                model=active_model,
+                memory=memory,
+                skill_store=skill_store,
+                decision_router=decision_router,
+                conversation_history=conversation_history,
+                context_assembler=context_assembler,
+                preset_store=preset_store,
+                agent_tools=agent_tool_gateway,
+                on_external_context=capture_external_context,
+                metrics_store=metrics_store,
+                on_event=on_event,
+                on_calendar_read=capture_calendar_read if conversation_id is not None else None,
+                clock=clock,
+            )
+            if outcome.result.proposals:
+                op_key = (tenant_id, user_id, host_req.request_id)
+                with request_ops_lock:
+                    while len(request_ops) >= max_request_ops and op_key not in request_ops:
+                        request_ops.popitem(last=False)
+                    request_ops[op_key] = outcome.result.proposals[0].operation_id
+                    request_ops.move_to_end(op_key)
+            turn_deleted = False
+            if conversation_id is not None and claimed_turn_id and claimed_claim_id:
+                turn_status: TurnStatus = (
+                    "awaiting_approval"
+                    if outcome.result.status == "awaiting_approval"
+                    else "failed"
+                    if outcome.result.status == "failed"
+                    else "completed"
+                )
+                saved = conversation_store.complete_turn(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    account_id=account_id,
+                    agent_id=host_req.agent_id,
+                    conversation_id=conversation_id,
+                    turn_id=claimed_turn_id,
+                    claim_id=claimed_claim_id,
+                    status=turn_status,
+                    assistant_reply=outcome.result.reply,
+                    used_skill=outcome.used_skill,
+                    operation_ids=tuple(p.operation_id for p in outcome.result.proposals),
+                    suggested_tasks=outcome.suggested_tasks,
+                    suggested_reminders=outcome.suggested_reminders,
+                    approval_id=outcome.approval_id,
+                    approval_revision=outcome.revision,
+                    calendar_read=calendar_read,
+                    used_external_tools=used_external_tools,
+                    now=clock(),
+                )
+                turn_deleted = saved is None
+            return {
+                "request_id": host_req.request_id,
+                "conversation_id": conversation_id,
+                "turn_id": claimed_turn_id,
+                "turn_deleted": turn_deleted,
+                "approval_id": outcome.approval_id,
+                "revision": outcome.revision,
+                "replayed": outcome.replayed,
+                "used_skill": outcome.used_skill,
+                "suggested_tasks": list(outcome.suggested_tasks),
+                "suggested_reminders": list(outcome.suggested_reminders),
+                "result": outcome.result.model_dump(mode="json"),
+                "_outcome": outcome,
+            }
+        except (ModelDisclosureError, ModelProviderError, HostError) as exc:
+            if conversation_id is not None and claimed_turn_id and claimed_claim_id:
+                conversation_store.complete_turn(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    account_id=account_id,
+                    agent_id=host_req.agent_id,
+                    conversation_id=conversation_id,
+                    turn_id=claimed_turn_id,
+                    claim_id=claimed_claim_id,
+                    status="failed",
+                    assistant_reply=str(exc),
+                    now=clock(),
+                )
+            raise
+        except Exception:
+            if conversation_id is not None and claimed_turn_id and claimed_claim_id:
+                conversation_store.complete_turn(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    account_id=account_id,
+                    agent_id=host_req.agent_id,
+                    conversation_id=conversation_id,
+                    turn_id=claimed_turn_id,
+                    claim_id=claimed_claim_id,
+                    status="unknown",
+                    assistant_reply=(
+                        "Interrupted before completion. Check Tasks, Reminders, or Activity "
+                        "before retrying."
+                    ),
+                    now=clock(),
+                )
+            raise
+        finally:
+            if claimed_claim_id:
+                conversation_store.mark_stopped(claimed_claim_id)
+            request_admission.release()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -370,6 +678,24 @@ def create_app(
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/metrics/requests")
+    async def request_metrics_route(
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=100),
+    ) -> JSONResponse:
+        principal = authenticate_request(request, sessions)
+        return JSONResponse(
+            {
+                "summary": metrics_store.summary_for_owner(
+                    tenant_id=principal.tenant_id, user_id=principal.user_id
+                ),
+                "calls": metrics_store.list_for_owner(
+                    tenant_id=principal.tenant_id, user_id=principal.user_id, limit=limit
+                ),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/meta")
     async def meta(request: Request) -> dict[str, Any]:
@@ -479,7 +805,18 @@ def create_app(
     @app.post("/api/mcp/connectors/{connector_id}/connect")
     async def start_google_connect(connector_id: str, request: Request) -> dict[str, Any]:
         if connector_id not in WORKSPACE_SERVICES:
-            raise HTTPException(status_code=404, detail="Unknown Google service.")
+            require_json_and_origin(request, allowed_origins=allowed_origins)
+            principal = authenticate_request(request, sessions)
+            require_admin(principal)
+            if connector_id not in {item["connector_id"] for item in mcp_mgr.list_catalog()}:
+                raise HTTPException(404, "Unknown MCP connector.")
+            try:
+                await mcp_mgr.connect(connector_id)
+            except McpError:
+                raise HTTPException(
+                    503, "MCP server is not configured or could not be verified."
+                ) from None
+            return {"authorization_url": None, "connected": True, "connector_id": connector_id}
         require_json_and_origin(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
         session_token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -598,14 +935,21 @@ def create_app(
     @app.post("/api/auth/login")
     async def login(request: Request, response: Response) -> dict[str, str]:
         require_json_and_origin(request, allowed_origins=allowed_origins)
-        raw = await request.json()
+        client_key = resolve_client_ip(request, trusted_proxies=trusted_proxies)
+        if not auth_limiter.check_allowed(client_key):
+            raise HTTPException(
+                status_code=429, detail="Too many sign-in attempts. Try again shortly."
+            )
+        raw = await read_bounded_json(request, max_bytes=4 * 1024)
         try:
             body = LoginBody.model_validate(raw)
         except ValidationError as exc:
             raise HTTPException(status_code=400, detail="Invalid login payload.") from exc
         principal = sessions.verify_login_token(body.token)
         if principal is None:
+            auth_limiter.record_failure(client_key)
             raise HTTPException(status_code=401, detail="Invalid access token.")
+        auth_limiter.clear(client_key)
         session_token = sessions.create_session(principal)
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
@@ -633,9 +977,29 @@ def create_app(
         principal = authenticate_request(request, sessions)
         request_id = f"req_{uuid4().hex}"
         try:
-            raw = await request.json()
+            raw = await read_bounded_json(request, max_bytes=64 * 1024)
             client_input = ClientInput.model_validate(raw)
-        except ValidationError, ValueError, json.JSONDecodeError:
+        except HTTPException as exc:
+            if exc.status_code == 413:
+                return JSONResponse(
+                    status_code=413,
+                    content=SafeError(
+                        request_id=request_id,
+                        code="payload_too_large",
+                        message="Request payload is too large.",
+                    ).model_dump(mode="json"),
+                )
+            return JSONResponse(
+                status_code=400,
+                content=SafeError(
+                    request_id=request_id,
+                    code="invalid_request",
+                    message=(
+                        "Invalid request. Check version, text, request_key, timezone, and mode."
+                    ),
+                ).model_dump(mode="json"),
+            )
+        except ValidationError, ValueError:
             err = SafeError(
                 request_id=request_id,
                 code="invalid_request",
@@ -654,22 +1018,25 @@ def create_app(
             privacy_policy=privacy_policy,
         )
         host_req = bind_host_request(client_input, context, request_id=request_id)
-        try:
-            active_model = model_store.resolve_active_model(
-                principal.tenant_id,
-                principal.user_id,
-                fallback_model=model,
-                privacy_policy=privacy_policy,
+        if not request_admission.acquire(blocking=False):
+            return JSONResponse(
+                status_code=503,
+                content=SafeError(
+                    request_id=request_id,
+                    code="host_busy",
+                    message="Too many requests are running right now. Try again shortly.",
+                ).model_dump(mode="json"),
             )
-            outcome = run_life_agent_request(
-                engine=engine,
-                checkpoints_path=checkpoints_path,
-                request=host_req,
-                model=active_model,
-                memory=memory,
-                skill_store=skill_store,
-                decision_router=decision_router,
-                clock=clock,
+        try:
+            # Release happens inside _run_request_work's finally so a client disconnect
+            # cannot free the concurrency slot while the worker thread is still active.
+            work = await run_in_threadpool(
+                _run_request_work,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                account_id=principal.account_id,
+                host_req=host_req,
+                conversation_id=client_input.conversation_id,
             )
         except ModelDisclosureError as exc:
             return JSONResponse(
@@ -685,75 +1052,74 @@ def create_app(
                     request_id=request_id, code="model_provider_error", message=str(exc)
                 ).model_dump(mode="json"),
             )
-        except HostError as exc:
+        except NotFoundError as exc:
             return JSONResponse(
-                status_code=409 if exc.code == "request_key_conflict" else 400,
+                status_code=404,
+                content=SafeError(
+                    request_id=request_id, code=exc.code, message=exc.message
+                ).model_dump(mode="json"),
+            )
+        except HostError as exc:
+            status = (
+                409
+                if exc.code in {"request_key_conflict", "record_conflict"}
+                or "Chat saving is turned off" in exc.message
+                else 400
+            )
+            return JSONResponse(
+                status_code=status,
                 content=SafeError(
                     request_id=request_id, code=exc.code, message=exc.message
                 ).model_dump(mode="json"),
             )
 
-        if outcome.result.proposals:
-            request_ops[(principal.tenant_id, principal.user_id, request_id)] = (
-                outcome.result.proposals[0].operation_id
-            )
-        events.append(
-            tenant_id=principal.tenant_id,
-            user_id=principal.user_id,
-            request_id=request_id,
-            event_type="activity",
-            payload={"step": "processed", "replayed": outcome.replayed},
-        )
-        if outcome.result.status == "awaiting_approval" and outcome.approval_id:
+        outcome = work.pop("_outcome")
+        if outcome is not None:
             events.append(
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 request_id=request_id,
-                event_type="approval_required",
-                payload={
-                    "approval_id": outcome.approval_id,
-                    "revision": outcome.revision or 1,
-                },
+                event_type="activity",
+                payload={"step": "processed", "replayed": outcome.replayed},
             )
-        for rcpt in outcome.result.receipts:
+            if outcome.result.status == "awaiting_approval" and outcome.approval_id:
+                events.append(
+                    tenant_id=principal.tenant_id,
+                    user_id=principal.user_id,
+                    request_id=request_id,
+                    event_type="approval_required",
+                    payload={
+                        "approval_id": outcome.approval_id,
+                        "revision": outcome.revision or 1,
+                    },
+                )
+            for rcpt in outcome.result.receipts:
+                events.append(
+                    tenant_id=principal.tenant_id,
+                    user_id=principal.user_id,
+                    request_id=request_id,
+                    event_type="receipt",
+                    payload={"operation_id": rcpt.operation_id, "state": rcpt.state},
+                )
             events.append(
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 request_id=request_id,
-                event_type="receipt",
-                payload={"operation_id": rcpt.operation_id, "state": rcpt.state},
+                event_type="done",
+                payload={"status": outcome.result.status},
             )
-        events.append(
-            tenant_id=principal.tenant_id,
-            user_id=principal.user_id,
-            request_id=request_id,
-            event_type="done",
-            payload={"status": outcome.result.status},
-        )
 
-        return JSONResponse(
-            status_code=200,
-            content={
-                "request_id": request_id,
-                "approval_id": outcome.approval_id,
-                "revision": outcome.revision,
-                "replayed": outcome.replayed,
-                "used_skill": outcome.used_skill,
-                "suggested_tasks": list(outcome.suggested_tasks),
-                "suggested_reminders": list(outcome.suggested_reminders),
-                "result": outcome.result.model_dump(mode="json"),
-            },
-        )
+        return JSONResponse(status_code=200, content=work)
 
-    @app.post("/api/requests/stream")
-    async def submit_request_stream_route(request: Request) -> StreamingResponse:
+    @app.post("/api/requests/stream", response_model=None)
+    async def submit_request_stream_route(request: Request) -> Response:
         require_json_and_origin(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
         request_id = f"req_{uuid4().hex}"
+        raw = await read_bounded_json(request, max_bytes=64 * 1024)
         try:
-            raw = await request.json()
             client_input = ClientInput.model_validate(raw)
-        except ValidationError, ValueError, json.JSONDecodeError:
+        except ValidationError, ValueError:
             raise HTTPException(
                 status_code=400,
                 detail="Invalid request. Check version, text, request_key, timezone, and mode.",
@@ -770,8 +1136,26 @@ def create_app(
             privacy_policy=privacy_policy,
         )
         host_req = bind_host_request(client_input, context, request_id=request_id)
+        if not request_admission.acquire(blocking=False):
+            return JSONResponse(
+                status_code=503,
+                content=SafeError(
+                    request_id=request_id,
+                    code="host_busy",
+                    message="Too many requests are running right now. Try again shortly.",
+                ).model_dump(mode="json"),
+            )
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[str | None] = asyncio.Queue()
+        stream_lock = threading.Lock()
+        stream_closed = False
+
+        def _deliver(frame: str | None) -> None:
+            with stream_lock:
+                if stream_closed:
+                    return
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(queue.put_nowait, frame)
 
         def _push_event(event_type: Literal["activity", "error", "done"], payload: dict[str, Any]):
             ev = events.append(
@@ -781,44 +1165,22 @@ def create_app(
                 event_type=event_type,
                 payload=payload,
             )
-            loop.call_soon_threadsafe(queue.put_nowait, format_sse(ev))
+            _deliver(format_sse(ev))
 
         def _worker() -> None:
+            # Cancelling/disconnecting the HTTP stream does not interrupt this worker;
+            # it finishes and records durable outcomes/events without re-running on reconnect.
             try:
-                active_model = model_store.resolve_active_model(
-                    principal.tenant_id,
-                    principal.user_id,
-                    fallback_model=model,
-                    privacy_policy=privacy_policy,
-                )
-                outcome = run_life_agent_request(
-                    engine=engine,
-                    checkpoints_path=checkpoints_path,
-                    request=host_req,
-                    model=active_model,
-                    memory=memory,
-                    skill_store=skill_store,
-                    decision_router=decision_router,
+                work = _run_request_work(
+                    tenant_id=principal.tenant_id,
+                    user_id=principal.user_id,
+                    account_id=principal.account_id,
+                    host_req=host_req,
+                    conversation_id=client_input.conversation_id,
                     on_event=lambda data: _push_event("activity", dict(data)),
-                    clock=clock,
                 )
-                if outcome.result.proposals:
-                    request_ops[(principal.tenant_id, principal.user_id, request_id)] = (
-                        outcome.result.proposals[0].operation_id
-                    )
-                _push_event(
-                    "done",
-                    {
-                        "request_id": request_id,
-                        "approval_id": outcome.approval_id,
-                        "revision": outcome.revision,
-                        "replayed": outcome.replayed,
-                        "used_skill": outcome.used_skill,
-                        "suggested_tasks": list(outcome.suggested_tasks),
-                        "suggested_reminders": list(outcome.suggested_reminders),
-                        "result": outcome.result.model_dump(mode="json"),
-                    },
-                )
+                work.pop("_outcome", None)
+                _push_event("done", work)
             except ModelDisclosureError as exc:
                 _push_event("error", {"code": "privacy_policy_blocked", "message": str(exc)})
             except ModelProviderError as exc:
@@ -831,16 +1193,25 @@ def create_app(
                     "error", {"code": "internal_error", "message": "Request failed unexpectedly."}
                 )
             finally:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+                _deliver(None)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception:
+            request_admission.release()
+            raise
 
         async def _gen() -> AsyncIterator[str]:
-            while True:
-                chunk = await queue.get()
-                if chunk is None:
-                    break
-                yield chunk
+            nonlocal stream_closed
+            try:
+                while True:
+                    chunk = await queue.get()
+                    if chunk is None:
+                        break
+                    yield chunk
+            finally:
+                with stream_lock:
+                    stream_closed = True
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
 
@@ -885,7 +1256,8 @@ def create_app(
         )
         if replayed is None:
             raise HTTPException(status_code=404, detail="Request not found.")
-        op_id = request_ops.get((principal.tenant_id, principal.user_id, request_id))
+        with request_ops_lock:
+            op_id = request_ops.get((principal.tenant_id, principal.user_id, request_id))
         return {
             "request_id": request_id,
             "operation_id": op_id,
@@ -996,128 +1368,24 @@ def create_app(
             raise HTTPException(status_code=409, detail=exc.message) from exc
         return {"operation_id": op.operation_id, "state": op.state}
 
-    @app.get("/api/tasks")
-    async def list_tasks_route(request: Request) -> dict[str, Any]:
+    @app.get("/api/reminders")
+    async def list_reminders_route(
+        request: Request,
+        include_archived: bool = Query(default=False),
+    ) -> dict[str, Any]:
         principal = authenticate_request(request, sessions)
-        saved = list_tasks(
+        archive_finished_reminders(
+            engine,
+            now=clock(),
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+        )
+        items = list_reminders(
             engine,
             tenant_id=principal.tenant_id,
             user_id=principal.user_id,
-            account_id=principal.account_id,
+            include_archived=include_archived,
         )
-        return {
-            "tasks": [
-                {
-                    "task_id": t.task_id,
-                    "title": t.title,
-                    "timezone": t.timezone,
-                    "status": t.status,
-                    "priority": t.priority,
-                    "notes": t.notes,
-                    "next_action": t.next_action,
-                    "version": t.version,
-                }
-                for t in saved
-            ]
-        }
-
-    @app.put("/api/tasks/{task_id}")
-    async def update_task_route(task_id: str, request: Request) -> dict[str, Any]:
-        require_json_and_origin(request, allowed_origins=allowed_origins)
-        principal = authenticate_request(request, sessions)
-        try:
-            body = TaskUpdateBody.model_validate(await request.json())
-            kwargs: dict[str, Any] = {
-                "task_id": task_id,
-                "expected_version": body.expected_version,
-            }
-            for fname in ("title", "priority", "notes", "next_action"):
-                if fname in body.model_fields_set:
-                    kwargs[fname] = getattr(body, fname)
-            args = UpdateTaskArgs(**kwargs)
-        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=400, detail="Invalid task update payload.") from exc
-        with engine.begin() as conn:
-            updated = update_task_conn(
-                conn,
-                tenant_id=principal.tenant_id,
-                user_id=principal.user_id,
-                args=args,
-                now=clock(),
-            )
-        if updated is None:
-            raise HTTPException(
-                status_code=409, detail="Task missing or version changed. Refresh and retry."
-            )
-        return {
-            "task_id": updated.task_id,
-            "title": updated.title,
-            "status": updated.status,
-            "priority": updated.priority,
-            "notes": updated.notes,
-            "next_action": updated.next_action,
-            "version": updated.version,
-        }
-
-    @app.post("/api/tasks/{task_id}/complete")
-    async def complete_task_route(task_id: str, request: Request) -> dict[str, Any]:
-        require_json_and_origin(request, allowed_origins=allowed_origins)
-        principal = authenticate_request(request, sessions)
-        try:
-            body = TaskCompleteBody.model_validate(await request.json())
-            args = CompleteTaskArgs(task_id=task_id, expected_version=body.expected_version)
-        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=400, detail="Invalid complete payload.") from exc
-        with engine.begin() as conn:
-            done = complete_task_conn(
-                conn,
-                tenant_id=principal.tenant_id,
-                user_id=principal.user_id,
-                args=args,
-                now=clock(),
-            )
-        if done is None:
-            raise HTTPException(
-                status_code=409, detail="Task missing or version changed. Refresh and retry."
-            )
-        return {"task_id": done.task_id, "status": done.status, "version": done.version}
-
-    @app.delete("/api/tasks/{task_id}")
-    async def delete_task_route(
-        task_id: str,
-        request: Request,
-        expected_version: int = Query(..., ge=1),
-        confirmed: bool = Query(default=False),
-    ) -> dict[str, Any]:
-        require_origin_only(request, allowed_origins=allowed_origins)
-        principal = authenticate_request(request, sessions)
-        if not confirmed:
-            raise HTTPException(
-                status_code=400, detail="Explicit confirmation (confirmed=true) is required."
-            )
-        args = DeleteTaskArgs(
-            task_id=task_id,
-            expected_version=expected_version,
-            confirmed=True,
-        )
-        with engine.begin() as conn:
-            deleted = delete_task_conn(
-                conn,
-                tenant_id=principal.tenant_id,
-                user_id=principal.user_id,
-                args=args,
-                now=clock(),
-            )
-        if deleted is None:
-            raise HTTPException(
-                status_code=409, detail="Task missing or version changed. Refresh and retry."
-            )
-        return {"task_id": deleted.task_id, "deleted": True, "version": deleted.version}
-
-    @app.get("/api/reminders")
-    async def list_reminders_route(request: Request) -> dict[str, Any]:
-        principal = authenticate_request(request, sessions)
-        items = list_reminders(engine, tenant_id=principal.tenant_id, user_id=principal.user_id)
         delivery = reminder_delivery_states(
             engine,
             tenant_id=principal.tenant_id,
@@ -1172,8 +1440,9 @@ def create_app(
     async def create_reminder_route(request: Request) -> dict[str, Any]:
         require_json_and_origin(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
+        raw_rem = await read_bounded_json(request, max_bytes=16 * 1024)
         try:
-            body = ReminderCreateBody.model_validate(await request.json())
+            body = ReminderCreateBody.model_validate(raw_rem)
             scheduled = datetime.fromisoformat(body.scheduled_for)
             if scheduled.tzinfo is None:
                 raise ValueError("Time zone offset is required.")
@@ -1292,6 +1561,24 @@ def create_app(
         except NotFoundError as exc:
             raise HTTPException(status_code=404, detail=exc.message) from exc
         return {"reminder_id": rem.reminder_id, "state": rem.state}
+
+    @app.post("/api/reminders/{reminder_id}/dismiss")
+    async def dismiss_reminder_route(reminder_id: str, request: Request) -> dict[str, Any]:
+        require_origin_only(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        try:
+            rem = dismiss_reminder(
+                engine,
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                reminder_id=reminder_id,
+                now=clock(),
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except HostError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        return {"reminder_id": rem.reminder_id, "archived_at": rem.archived_at}
 
     @app.get("/api/life-records")
     async def list_life_records_route(request: Request) -> dict[str, Any]:
@@ -1456,22 +1743,7 @@ def create_app(
             user_id=principal.user_id,
             agent_id="life-agent",
         )
-        seen_ids = {item["id"] for item in catalog_items}
-        admin_items = [
-            {
-                "id": s.manifest.id,
-                "name": s.manifest.name or s.manifest.id.replace("-", " ").title(),
-                "description": s.manifest.description,
-                "version": s.manifest.version,
-                "enabled_for_agents": sorted(s.enabled_for_agents),
-                "helpers_enabled": s.helpers_enabled,
-                "permissions_granted": 0,
-                "workflows": list(s.capabilities.workflows.keys()),
-            }
-            for s in skill_mgr.list_installed()
-            if s.manifest.id not in seen_ids
-        ]
-        return {"skills": [*catalog_items, *admin_items]}
+        return {"skills": catalog_items}
 
     @app.post("/api/skills/{skill_id}/enable")
     async def enable_catalog_skill(skill_id: str, request: Request) -> dict[str, Any]:
@@ -1498,6 +1770,7 @@ def create_app(
         try:
             body = SkillInstallBody.model_validate(await request.json())
             installed = skill_mgr.install(Path(body.path))
+            skill_store.register(installed)
         except (ValidationError, json.JSONDecodeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid install payload.") from exc
         except PermissionDeniedError as exc:
@@ -1518,40 +1791,37 @@ def create_app(
         require_admin(principal)
         try:
             body = SkillAssignBody.model_validate(await request.json())
-            updated = skill_mgr.enable_for_agent(skill_id, body.agent_id)
+            return skill_store.set_enabled(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                agent_id=body.agent_id,
+                skill_id=skill_id,
+                enabled=True,
+                now=clock(),
+            )
         except (ValidationError, json.JSONDecodeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid assign payload.") from exc
         except SkillValidationError as exc:
             raise HTTPException(status_code=404, detail=exc.message) from exc
-        return {
-            "id": updated.manifest.id,
-            "enabled_for_agents": sorted(updated.enabled_for_agents),
-            "permissions_granted": 0,
-        }
 
     @app.post("/api/skills/{skill_id}/disable")
     async def disable_skill(skill_id: str, request: Request) -> dict[str, Any]:
         require_json_and_origin(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
-        if skill_store.has_skill(skill_id):
-            return skill_store.set_enabled(
-                tenant_id=principal.tenant_id,
-                user_id=principal.user_id,
-                agent_id="life-agent",
-                skill_id=skill_id,
-                enabled=False,
-                now=clock(),
-            )
-        require_admin(principal)
         try:
             body = SkillAssignBody.model_validate(await request.json())
         except (ValidationError, json.JSONDecodeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid disable payload.") from exc
-        updated = skill_mgr.disable_for_agent(skill_id, body.agent_id)
-        return {
-            "id": skill_id,
-            "enabled_for_agents": sorted(updated.enabled_for_agents) if updated else [],
-        }
+        if skill_store.has_skill(skill_id):
+            return skill_store.set_enabled(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                agent_id=body.agent_id,
+                skill_id=skill_id,
+                enabled=False,
+                now=clock(),
+            )
+        raise HTTPException(status_code=404, detail="Skill not found in catalog.")
 
     @app.post("/api/skills/{skill_id}/update")
     async def update_skill(skill_id: str, request: Request) -> dict[str, Any]:
@@ -1560,7 +1830,12 @@ def create_app(
         require_admin(principal)
         try:
             body = SkillUpdateBody.model_validate(await request.json())
-            swapped = skill_mgr.stage_update(skill_id, Path(body.path))
+            if not skill_store.has_skill(skill_id):
+                raise SkillValidationError("Skill not found in catalog.")
+            swapped = skill_mgr.install(Path(body.path))
+            if swapped.manifest.id != skill_id:
+                raise SkillValidationError("Replacement skill ID does not match.")
+            skill_store.register(swapped)
         except (ValidationError, json.JSONDecodeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid update payload.") from exc
         except PermissionDeniedError as exc:
@@ -1574,14 +1849,22 @@ def create_app(
         require_origin_only(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
         require_admin(principal)
-        removed = skill_mgr.remove(skill_id)
+        try:
+            removed = skill_store.remove(skill_id)
+        except SkillValidationError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        skill_mgr.remove(skill_id)
         return {"id": skill_id, "removed": removed, "user_records_preserved": True}
 
     @app.get("/api/memory")
     async def list_memory_route(request: Request) -> dict[str, Any]:
         principal = authenticate_request(request, sessions)
-        records = mem_svc.list_records(tenant_id=principal.tenant_id, user_id=principal.user_id)
-        pending = mem_svc.list_pending(tenant_id=principal.tenant_id, user_id=principal.user_id)
+        records = await run_in_threadpool(
+            mem_svc.list_records, tenant_id=principal.tenant_id, user_id=principal.user_id
+        )
+        pending = await run_in_threadpool(
+            mem_svc.list_pending, tenant_id=principal.tenant_id, user_id=principal.user_id
+        )
         return {
             "memory_mode": memory_mode,
             "records": [
@@ -1617,7 +1900,8 @@ def create_app(
         try:
             body = MemoryCreateBody.model_validate(await request.json())
             now = clock()
-            sug = mem_svc.propose(
+            sug = await run_in_threadpool(
+                mem_svc.propose,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 owner_agent_id="life-agent",
@@ -1628,7 +1912,9 @@ def create_app(
                     a.strip() for a in body.shared_with_agents if a.strip()
                 ),
             )
-            rec = mem_svc.confirm(
+            rec = await run_in_threadpool(
+                mem_svc.confirm,
+                privacy_policy=privacy_policy,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 suggestion_id=sug.suggestion_id,
@@ -1655,7 +1941,9 @@ def create_app(
         require_origin_only(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
         try:
-            rec = mem_svc.confirm(
+            rec = await run_in_threadpool(
+                mem_svc.confirm,
+                privacy_policy=privacy_policy,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 suggestion_id=suggestion_id,
@@ -1677,7 +1965,8 @@ def create_app(
         require_origin_only(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
         try:
-            mem_svc.discard(
+            await run_in_threadpool(
+                mem_svc.discard,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 suggestion_id=suggestion_id,
@@ -1694,7 +1983,9 @@ def create_app(
         principal = authenticate_request(request, sessions)
         try:
             body = MemoryReviseBody.model_validate(await request.json())
-            updated = mem_svc.revise(
+            updated = await run_in_threadpool(
+                mem_svc.revise,
+                privacy_policy=privacy_policy,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 record_id=record_id,
@@ -1721,7 +2012,9 @@ def create_app(
         principal = authenticate_request(request, sessions)
         try:
             body = MemoryRevokeShareBody.model_validate(await request.json())
-            updated = mem_svc.grant_share(
+            updated = await run_in_threadpool(
+                mem_svc.grant_share,
+                privacy_policy=privacy_policy,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 record_id=record_id,
@@ -1745,7 +2038,9 @@ def create_app(
         principal = authenticate_request(request, sessions)
         try:
             body = MemoryRevokeShareBody.model_validate(await request.json())
-            updated = mem_svc.revoke_share(
+            updated = await run_in_threadpool(
+                mem_svc.revoke_share,
+                privacy_policy=privacy_policy,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 record_id=record_id,
@@ -1768,7 +2063,8 @@ def create_app(
         require_origin_only(request, allowed_origins=allowed_origins)
         principal = authenticate_request(request, sessions)
         try:
-            mem_svc.forget(
+            await run_in_threadpool(
+                mem_svc.forget,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
                 record_id=record_id,
@@ -1783,7 +2079,35 @@ def create_app(
     async def list_mcp_connectors(request: Request) -> dict[str, Any]:
         principal = authenticate_request(request, sessions)
         connectors = mcp_mgr.list_catalog()
+        try:
+            active_model = model_store.resolve_active_model(
+                principal.tenant_id,
+                principal.user_id,
+                fallback_model=model,
+                privacy_policy=privacy_policy,
+            )
+            supports_agent_tools = (
+                active_model is not None
+                and "mcp_reader" in inspect.signature(active_model.plan).parameters
+            )
+        except ModelProviderError, ValueError, TypeError:
+            supports_agent_tools = False
+        access_request = bind_host_request(
+            ClientInput(text="Check tool access", request_key="tool-access-status", timezone="UTC"),
+            HostContext(
+                tenant_id=principal.tenant_id,
+                user_id=principal.user_id,
+                actor_id=principal.actor_id,
+                agent_id="life-agent",
+                account_id=principal.account_id,
+                session_id=principal.session_id,
+                source="web",
+                privacy_policy=privacy_policy,
+            ),
+        )
         for item in connectors:
+            item.update(agent_tool_gateway.status(access_request, item["connector_id"]))
+            item["agent_model_supports_tools"] = supports_agent_tools
             spec = WORKSPACE_SERVICES.get(item["connector_id"])
             if spec is None:
                 continue
@@ -1805,6 +2129,36 @@ def create_app(
                 )
         return {"connectors": connectors}
 
+    @app.post("/api/mcp/connectors/{connector_id}/agent-access")
+    async def set_agent_tool_access(connector_id: str, request: Request) -> dict[str, Any]:
+        require_json_and_origin(request, allowed_origins=allowed_origins)
+        principal = authenticate_request(request, sessions)
+        if connector_id not in {item["connector_id"] for item in mcp_mgr.list_catalog()}:
+            raise HTTPException(404, "Unknown connector.")
+        if connector_id not in WORKSPACE_SERVICES:
+            require_admin(principal)
+        try:
+            body = AgentToolAccessBody.model_validate(await request.json())
+            host_req = bind_host_request(
+                ClientInput(
+                    text="Change tool access", request_key="tool-access-update", timezone="UTC"
+                ),
+                HostContext(
+                    tenant_id=principal.tenant_id,
+                    user_id=principal.user_id,
+                    actor_id=principal.actor_id,
+                    agent_id=body.agent_id,
+                    account_id=principal.account_id,
+                    session_id=principal.session_id,
+                    source="web",
+                    privacy_policy=privacy_policy,
+                ),
+            )
+            agent_tool_gateway.set_access(host_req, connector_id, body.enabled, now=clock())
+        except ValidationError, ValueError, json.JSONDecodeError:
+            raise HTTPException(400, "Choose an available verified read connection.") from None
+        return agent_tool_gateway.status(host_req, connector_id)
+
     @app.post("/api/mcp/connectors/{connector_id}/disconnect")
     async def disconnect_mcp_connector(connector_id: str, request: Request) -> dict[str, Any]:
         require_origin_only(request, allowed_origins=allowed_origins)
@@ -1814,8 +2168,10 @@ def create_app(
                 raise HTTPException(status_code=503, detail="Google sign-in is not configured.")
             if not workspace.disable(principal.tenant_id, principal.user_id, connector_id):
                 raise HTTPException(status_code=404, detail="Service is not enabled.")
+            agent_tool_gateway.revoke(principal.tenant_id, principal.user_id, connector_id)
             return {"connector_id": connector_id, "status": "disconnected"}
         require_admin(principal)
+        agent_tool_gateway.revoke(principal.tenant_id, principal.user_id, connector_id)
         removed = mcp_mgr.disconnect(connector_id)
         if not removed:
             raise HTTPException(status_code=404, detail="MCP connector not found.")
@@ -1860,6 +2216,7 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from None
         for connector_id in WORKSPACE_SERVICES:
             workspace.disable(principal.tenant_id, principal.user_id, connector_id)
+            agent_tool_gateway.revoke(principal.tenant_id, principal.user_id, connector_id)
         return {"disconnected": True}
 
     @app.get("/api/presets")
@@ -1895,6 +2252,7 @@ def create_app(
                 agent_id=agent_id,
                 preset_id=body.preset_id,
                 tone=body.tone,
+                now=clock(),
             )
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             raise HTTPException(

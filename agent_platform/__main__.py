@@ -482,7 +482,7 @@ def _handle_serve(args: argparse.Namespace) -> int:
             mcp_registry=mcp_registry,
             privacy_policy=privacy_policy,
             model_name=active_model_label,
-            memory_mode=memory_mode if memory_mode == "mem0" else "fake",
+            memory_mode=mem_service.mode,
             notification_service=notification_service,
             configured_providers=configured_providers,
             google_connections=google_connections,

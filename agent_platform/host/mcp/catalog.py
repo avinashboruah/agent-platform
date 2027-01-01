@@ -20,6 +20,8 @@ class McpConnectorSpec:
     auth_mode: Literal["none", "oauth_desktop", "oauth_web", "api_key_keyring"]
     requested_scopes: tuple[str, ...]
     setup_hint: str
+    agent_read_tools: tuple[str, ...] = ()
+    local_only: bool = False
 
 
 BUILTIN_CONNECTOR_CATALOG: tuple[McpConnectorSpec, ...] = (

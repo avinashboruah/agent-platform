@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,7 +13,10 @@ from typing import Any
 from langgraph.types import Command
 from sqlalchemy import Engine, and_, select
 
-from agent_platform.adapters.models.gemini_decision import GeminiDecisionRouter
+from agent_platform.adapters.models.gemini_decision import (
+    DECISION_TIMEOUT_SECONDS,
+    GeminiDecisionRouter,
+)
 from agent_platform.adapters.models.scripted import ScriptedModel
 from agent_platform.agents.life_agent.agent import (
     LifeAgent,
@@ -21,7 +25,12 @@ from agent_platform.agents.life_agent.agent import (
     TaskModel,
     ensure_honest_reply,
 )
+from agent_platform.agents.life_agent.context import (
+    ConversationExchange,
+    format_conversation_history,
+)
 from agent_platform.agents.life_agent.harness import build_life_agent_graph, state_to_result
+from agent_platform.host.api.presets import PresetStore
 from agent_platform.host.approvals.service import (
     ApprovalDecision,
     create_approval,
@@ -32,8 +41,10 @@ from agent_platform.host.checkpoints.store import (
     open_checkpointer,
     scoped_thread_id,
 )
-from agent_platform.host.errors import NotFoundError
+from agent_platform.host.context.assembler import HostContextAssembler, calendar_read_evidence
+from agent_platform.host.errors import NotFoundError, PlanningBudgetError
 from agent_platform.host.memory.fake import FakeMemoryProvider, MemoryProvider
+from agent_platform.host.metrics import RequestMetricsStore
 from agent_platform.host.operations.service import (
     get_latest_receipt_conn,
     get_operation_conn,
@@ -41,11 +52,14 @@ from agent_platform.host.operations.service import (
     register_request_operation,
 )
 from agent_platform.host.permissions.policy import evaluate_policy
+from agent_platform.host.planning_budget import PlanningBudget
 from agent_platform.host.profile.store import ProfileStore
 from agent_platform.host.skills.router import SkillRouter
 from agent_platform.host.skills.store import SkillCatalogStore
 from agent_platform.host.storage.schema import approvals
 from agent_platform.host.tools.executor import execute_operation
+from agent_platform.shared.agent_tools import AgentToolProvider, AgentToolRead
+from agent_platform.shared.calendar_evidence import CalendarReadEvidence
 from agent_platform.shared.contracts import ActionReceipt, AgentResult, HostRequest, ProposedAction
 
 
@@ -321,9 +335,17 @@ def run_life_agent_request(
     skill_store: SkillCatalogStore | None = None,
     skill_router: SkillRouter | None = None,
     decision_router: GeminiDecisionRouter | None = None,
+    conversation_history: Sequence[ConversationExchange] = (),
+    context_assembler: HostContextAssembler | None = None,
+    metrics_store: RequestMetricsStore | None = None,
     on_event: ProgressEmitter | None = None,
     clock: Callable[[], datetime] = _utc_now,
     approval_ttl: timedelta = timedelta(minutes=15),
+    preset_store: PresetStore | None = None,
+    planning_budget: PlanningBudget | None = None,
+    on_calendar_read: Callable[[CalendarReadEvidence], None] | None = None,
+    agent_tools: AgentToolProvider | None = None,
+    on_external_context: Callable[[], None] | None = None,
 ) -> RunOutcome:
     """Run Life Agent via LangGraph and return either a final result or pending approval."""
     thread_id = scoped_thread_id(
@@ -333,6 +355,18 @@ def run_life_agent_request(
         request_key=request.request_key,
     )
     bridge = LocalHostBridge(engine, clock=clock, approval_ttl=approval_ttl)
+
+    try:
+        tool_catalog = agent_tools.catalog(request) if agent_tools is not None else ""
+        if len(tool_catalog) > 6_000:
+            raise ValueError("Tool catalog exceeds its context limit.")
+    except Exception:
+        tool_catalog = ""
+        if on_event is not None:
+            on_event({"step": "tools_unavailable", "label": "MCP tools unavailable; continuing"})
+    budget = planning_budget or PlanningBudget(
+        deadline=request.deadline, now=clock(), tool_planning=bool(tool_catalog)
+    )
 
     # Single-call Gemini Decision 2 check (cloud_allowed only): skill choice + action intent.
     pre_skill_id: str | None = None
@@ -354,11 +388,40 @@ def run_life_agent_request(
             if skill_store is not None
             else []
         )
+        history_context = format_conversation_history(conversation_history)
+        budget.before_step("routing")
         decision = decision_router.decide(
             text=request.text,
             enabled_skills=enabled_menu,
             privacy_policy=request.privacy_policy,
+            history_context=history_context or None,
         )
+        if metrics_store is not None:
+            metrics_store.record(
+                request_id=request.request_id,
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                purpose="routing",
+                phase="intent_routing",
+                timeout_seconds=DECISION_TIMEOUT_SECONDS,
+                configured_attempts=1,
+                status_code=decision.status_code,
+                provider="Google Decision",
+                model=decision.model_name,
+                status="failed" if decision.error_category else "ok",
+                elapsed_ms=decision.elapsed_ms,
+                input_tokens=decision.input_tokens,
+                output_tokens=None,
+                cached_tokens=decision.cached_tokens,
+                retry_count=0,
+                error_category=decision.error_category,
+                section_chars={
+                    "user_request": len(request.text),
+                    "history": len(history_context),
+                },
+                now=clock(),
+            )
+        budget.before_step("checkpoint")
         if decision.action_intent is not None:
             decision_ran = True
             pre_skill_id = decision.skill_id
@@ -382,9 +445,98 @@ def run_life_agent_request(
             )
             name = next((s.name for s in menu if s.skill_id == pre_skill_id), pre_skill_id)
             return name, guidance
-        return skill_store.resolve_skill_and_guidance(req, active_model, router=skill_router)
+        if skill_store.enabled_summaries(
+            tenant_id=req.tenant_id, user_id=req.user_id, agent_id=req.agent_id
+        ) and (skill_router is not None or hasattr(active_model, "select_skill")):
+            budget.before_step("routing")
+        return skill_store.resolve_skill_and_guidance(
+            req,
+            active_model,
+            router=skill_router,
+            history_context=format_conversation_history(conversation_history) or None,
+            metric_sink=_record_plan_metric if metrics_store is not None else None,
+        )
+
+    def _record_plan_metric(data: dict[str, Any]) -> None:
+        if metrics_store is None:
+            return
+        metrics_store.record(
+            request_id=request.request_id,
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            purpose=str(data.get("purpose", "planning")),
+            provider=str(data.get("provider", "unknown")),
+            model=str(data.get("model", "unknown")),
+            status=str(data.get("status", "ok")),
+            elapsed_ms=data.get("elapsed_ms"),
+            input_tokens=data.get("input_tokens"),
+            output_tokens=data.get("output_tokens"),
+            cached_tokens=data.get("cached_tokens"),
+            retry_count=data.get("retry_count"),
+            error_category=data.get("error_category"),
+            section_chars=data.get("section_chars"),
+            phase=data.get("phase"),
+            timeout_seconds=data.get("timeout_seconds"),
+            status_code=data.get("status_code"),
+            configured_attempts=data.get("configured_attempts"),
+            now=clock(),
+        )
+
+    def _read_calendar(req: HostRequest, day: str) -> str | None:
+        nonlocal external_calendar_data_seen
+        budget.before_step("calendar")
+        result = assembler.build_records_context(
+            req,
+            calendar_date=day,
+            metric_sink=_record_plan_metric if metrics_store is not None else None,
+        )
+        evidence = calendar_read_evidence(result, observed_at=clock())
+        if evidence is not None:
+            external_calendar_data_seen = evidence.status in {"ok", "partial"}
+            if on_calendar_read is not None:
+                on_calendar_read(evidence)
+        budget.before_step("checkpoint")
+        return result
+
+    def _read_mcp(tool: AgentToolRead) -> str:
+        budget.before_step("mcp")
+        started = time.perf_counter()
+        status = "unavailable"
+        try:
+            if agent_tools is None:
+                raise ValueError
+            data = json.loads(agent_tools.read(request, tool))
+            status = data.get("status", "unavailable")
+        except PlanningBudgetError:
+            raise
+        except Exception:
+            data = {"status": "unavailable", "message": "MCP read is unavailable."}
+        finally:
+            _record_plan_metric(
+                {
+                    "purpose": "mcp",
+                    "phase": "mcp_read",
+                    "provider": "host_mcp",
+                    "model": "none",
+                    "status": status,
+                    "elapsed_ms": (time.perf_counter() - started) * 1000,
+                    "timeout_seconds": 12,
+                }
+            )
+        budget.before_step("checkpoint")
+        return json.dumps(
+            {
+                "connector_id": tool.connector_id,
+                "tool_name": tool.tool_name,
+                "mode": tool.mode,
+                "result": data,
+            },
+            ensure_ascii=False,
+        )
 
     resolver = _resolve_skill if skill_store is not None else None
+    external_calendar_data_seen = False
+    assembler = context_assembler or HostContextAssembler(engine=engine, clock=clock)
     agent = LifeAgent(
         model=model or ScriptedModel(),
         memory=memory or FakeMemoryProvider(),
@@ -393,12 +545,37 @@ def run_life_agent_request(
         allow_auto_tasks=allow_auto_tasks,
         allow_auto_reminders=allow_auto_reminders,
         personal_context=ProfileStore(engine).agent_context,
+        personality_guidance=(preset_store or PresetStore(engine))
+        .get(tenant_id=request.tenant_id, user_id=request.user_id, agent_id=request.agent_id)
+        .guidance(),
+        current_records_context=assembler.build_records_context,
+        calendar_context=_read_calendar,
+        before_step=budget.before_step,
+        mcp_catalog=tool_catalog or None,
+        mcp_reader=_read_mcp if tool_catalog else None,
+        on_external_context=on_external_context,
+        external_context_used=lambda: external_calendar_data_seen,
+        conversation_history=conversation_history,
+        metric_sink=_record_plan_metric if metrics_store is not None else None,
     )
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
 
+    def _record_reply_correction(category: str) -> None:
+        if metrics_store is not None:
+            metrics_store.record_reply_correction(
+                category,
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+            )
+
+    on_correction = _record_reply_correction if metrics_store is not None else None
     with open_checkpointer(checkpoints_path) as saver:
         graph = build_life_agent_graph(
-            agent=agent, bridge=bridge, checkpointer=saver, on_event=on_event
+            agent=agent,
+            bridge=bridge,
+            checkpointer=saver,
+            on_event=on_event,
+            on_reply_correction=on_correction,
         )
         existing_snapshot = graph.get_state(config)
         if existing_snapshot.values:
@@ -531,7 +708,9 @@ def run_life_agent_request(
         if request.mode == "execute" and final_result.status == "completed":
             has_verified = any(r.state == "verified" for r in final_result.receipts)
             checked_reply = ensure_honest_reply(
-                final_result.reply, has_verified_receipt=has_verified
+                final_result.reply,
+                has_verified_receipt=has_verified,
+                on_correction=on_correction,
             )
             if checked_reply != final_result.reply:
                 final_result = final_result.model_copy(update={"reply": checked_reply})
