@@ -13,6 +13,7 @@
 | Use connected tools from chat | [MCP agent wiring](08-engineering/mcp-agent-wiring.md) |
 | Verify memory, skills and connections | [Memory and skill checks](08-engineering/memory-and-skill-verification.md) |
 | Understand saved personality and planning limits | [Curated style and budgets](decisions/ADR-012-curated-personality-and-planning-limits.md) |
+| Read GPT Dots research notes | [GPT Dots research folder](03-research/gpt-dots/README.md) |
 | See proposed assistant behavior | [Life Agent blueprint](../agents/life-agent/README.md) |
 | Prepare a proposal or research note | [Document template](templates/document.md) |
 | Trace a major decision | [Decision index](decisions/README.md) |
